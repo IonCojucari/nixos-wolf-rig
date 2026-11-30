@@ -63,6 +63,7 @@
         ./modules/tailscale.nix
         ./modules/gaming-guard.nix
         ./modules/whisper.nix
+        ./modules/voice-stack.nix
         ./modules/gitlab.nix
         ./modules/gitlab-runner.nix
         ./modules/tcp-bbr.nix

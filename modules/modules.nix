@@ -33,6 +33,7 @@ in
     mqtt = switch "Announce the rig to Home Assistant over MQTT (rig.mqtt, needs power, a broker and /etc/mqtt/password).";
     tailscale = switch "A tailnet address of its own, for remote streaming and SSH (rig.tailscale).";
     whisper = switch "Speech-to-text with whisper.cpp, the `transcribe` command (rig.whisper, a 3 GB model).";
+    voice = switch "whisper-server on the GPU: speech-to-text over HTTP for a telephone system (rig.voice, a 1.6 GB model).";
     gitlab = switch "GitLab CE behind nginx (rig.gitlab, needs rig.gitlab.host).";
     gitlabRunner = switch "GitLab Runner with the Docker executor (rig.gitlabRunner).";
     tcpBbr = switch "BBR TCP congestion control (rig.tcpBbr).";
@@ -45,6 +46,7 @@ in
     mqtt.enable = lib.mkDefault cfg.mqtt;
     tailscale.enable = lib.mkDefault cfg.tailscale;
     whisper.enable = lib.mkDefault cfg.whisper;
+    voice.enable = lib.mkDefault cfg.voice;
     gitlab.enable = lib.mkDefault cfg.gitlab;
     gitlabRunner.enable = lib.mkDefault cfg.gitlabRunner;
     tcpBbr.enable = lib.mkDefault cfg.tcpBbr;
