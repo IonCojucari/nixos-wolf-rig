@@ -17,10 +17,14 @@
     mqtt = false; # needs a broker and /etc/mqtt/password
     tailscale = true; # remote streaming and SSH
     whisper = true; # the `transcribe` command (3 GB model)
+    voice = true; # whisper-server for the phone system (port 8092)
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;
   };
+
+  # The transcribe command as a web page, for files from a phone (port 8091).
+  rig.whisper.web.enable = true;
 
   # ---------------------------------------------------------------------------
   # Streaming
@@ -68,6 +72,7 @@
     # 2-3 ms bursts loses more of a frame than 20 % can rebuild, and each
     # such frame costs an IDR. 35 was picked by feel on 2026-11-14 after
     # trying 20, 25, 30, 40 and 60 in real games. null leaves Wolf at 20.
+    # 45 was tried on 2026-11-20: bigger bursts, more network drops; back to 35.
     fecPercentage = 35;
 
     # "vbr" was tried for both codecs on 2026-11-14 to stop CBR padding. On
