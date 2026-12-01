@@ -22,7 +22,9 @@
 #
 # Ollama (port 11434, the language model): models in rig.voice.llmModels stay
 # loaded OLLAMA_KEEP_ALIVE after the last request, then free the VRAM for
-# games. The telephone system sends {"think": false, "format": <JSON schema>}.
+# games. The telephone system sends {"think": false, "format": <JSON schema>};
+# the voice assistant of Home Assistant reaches the same model through
+# Dentalpin's Copilot (rig.voice.llmDerivedModels).
 #
 # API:  curl -F file=@answer.wav -F response_format=json http://<rig>:8092/v1/audio/transcriptions
 # Any format ffmpeg reads is accepted (--convert); the reply is {"text": ...}.
@@ -111,10 +113,46 @@ in
 
     llmModels = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "gemma4:12b" ];
+      default = [ "gemma4:26b-a4b-it-qat" ];
       description = ''
-        Ollama models pulled at boot. gemma4:12b (8 GB of VRAM) fills the
-        script's blanks in about 1.5 s with its thinking turned off.
+        Ollama models pulled at boot. Gemma 4 26B-A4B (mixture of experts,
+        4B active) in its QAT 4-bit build: the telephone system's blanks in
+        about 1.2 s, and smart enough to drive an agent with a hundred tools.
+        Used through rig.voice.llmDerivedModels below.
+      '';
+    };
+
+    llmDerivedModels = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          from = lib.mkOption {
+            type = lib.types.str;
+            description = "Pulled model (in llmModels) the weights come from.";
+          };
+          numCtx = lib.mkOption {
+            type = lib.types.int;
+            default = 16384;
+            description = "Context length (tokens).";
+          };
+          temperature = lib.mkOption {
+            type = lib.types.float;
+            default = 0.3;
+            description = "Default temperature (a request can still set its own).";
+          };
+        };
+      });
+      default = {
+        "gemma4-cabinet" = { from = "gemma4:26b-a4b-it-qat"; };
+      };
+      description = ''
+        Models made at boot from a pulled one: its text weights only (the
+        vision projector is left out, 1.1 GB of VRAM saved) with a fixed
+        context length. gemma4-cabinet is shared by the telephone system and
+        the voice assistant (Dentalpin's Copilot), so one model stays loaded
+        for both: with OLLAMA_MAX_LOADED_MODELS = 1, two models would evict
+        each other. 16k tokens hold the Copilot's ~6k of tool definitions
+        and a conversation; with whisper beside it, it fits the 16 GB card
+        entirely.
       '';
     };
 
@@ -211,6 +249,43 @@ in
         OLLAMA_MAX_LOADED_MODELS = "1";
         OLLAMA_CONTEXT_LENGTH = "4096";
       };
+    };
+
+    # Derived models (rig.voice.llmDerivedModels), remade at each boot from the
+    # pulled model's manifest: weights layer only, its chat renderer/parser.
+    systemd.services.ollama-derived-models = lib.mkIf (cfg.llmDerivedModels != { }) {
+      description = "Ollama models derived from pulled ones";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "ollama.service" "ollama-model-loader.service" ];
+      wants = [ "ollama-model-loader.service" ];
+      path = [ pkgs.curl pkgs.jq pkgs.coreutils pkgs.gnugrep ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script =
+        let
+          api = "http://127.0.0.1:${toString cfg.llmPort}/api";
+          one = name: d: ''
+            from=${lib.escapeShellArg d.from}
+            manifest="${config.services.ollama.models}/manifests/registry.ollama.ai/library/''${from%%:*}/''${from#*:}"
+            until [ -f "$manifest" ]; do echo "waiting for $from"; sleep 10; done
+            digest=$(jq -r '.layers[] | select(.mediaType == "application/vnd.ollama.image.model") | .digest' "$manifest")
+            modelfile=$(curl -sf ${api}/show -d "$(jq -n --arg m "$from" '{model: $m}')" | jq -r .modelfile)
+            renderer=$(grep -m1 '^RENDERER ' <<<"$modelfile" | cut -d' ' -f2 || true)
+            parser=$(grep -m1 '^PARSER ' <<<"$modelfile" | cut -d' ' -f2 || true)
+            jq -n --arg m ${lib.escapeShellArg name} --arg d "$digest" --arg r "$renderer" --arg p "$parser" \
+              '{model: $m, files: {"model.gguf": $d}, template: "{{ .Prompt }}", stream: false,
+                parameters: {num_ctx: ${toString d.numCtx}, temperature: ${toString d.temperature}, top_k: 64, top_p: 0.95}}
+               + (if $r != "" then {renderer: $r} else {} end) + (if $p != "" then {parser: $p} else {} end)' \
+              | curl -sf ${api}/create -d @-
+            echo
+          '';
+        in
+        ''
+          until curl -sf ${api}/version >/dev/null; do sleep 2; done
+          ${lib.concatStrings (lib.mapAttrsToList one cfg.llmDerivedModels)}
+        '';
     };
 
     systemd.sockets.voice-call-signal = {

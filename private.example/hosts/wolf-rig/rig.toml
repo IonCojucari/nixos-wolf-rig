@@ -57,4 +57,4 @@
 # Who may reach whisper-server, Ollama and the call signal besides the
 # tailnet: the telephone system's machine. Default: rig.lanCidrs.
 # allowedSources = [ "192.168.1.50/32" ]
-# llmModels = [ "gemma4:12b" ]
+# llmModels = [ "gemma4:26b-a4b-it-qat" ]
