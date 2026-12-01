@@ -75,7 +75,9 @@ let
   '';
 in
 {
-  imports = [ ./lan.nix ];
+  # whisper.nix for rig.whisper.vulkanDevice (its options only: rig.whisper
+  # itself can stay off), gaming-guard.nix for rig.gamingGuard.busyFlagDir.
+  imports = [ ./lan.nix ./whisper.nix ./gaming-guard.nix ];
 
   options.rig.voice = {
     enable = lib.mkEnableOption "whisper-server and Ollama, speech-to-text and answer analysis over HTTP for a telephone system";
@@ -116,6 +118,23 @@ in
       '';
     };
 
+    llmPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.ollama-rocm;
+      defaultText = lib.literalExpression "pkgs.ollama-rocm";
+      description = ''
+        Ollama build: ollama-rocm for an AMD card, ollama-cuda for NVIDIA,
+        ollama-vulkan for anything else with a Vulkan driver.
+      '';
+    };
+
+    vulkanDevice = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = config.rig.whisper.vulkanDevice;
+      defaultText = lib.literalExpression "config.rig.whisper.vulkanDevice";
+      description = "Vulkan device index whisper-server runs on (GGML_VK_VISIBLE_DEVICES); null = the first one.";
+    };
+
     language = lib.mkOption {
       type = lib.types.str;
       default = "fr";
@@ -142,11 +161,12 @@ in
       # --convert runs ffmpeg on whatever the client sends.
       path = [ pkgs.ffmpeg-headless ];
       environment = {
-        # Vulkan device 0 is the iGPU; the 9070 XT comes second.
-        GGML_VK_VISIBLE_DEVICES = "1";
         # Mesa keeps its Vulkan shader cache here.
         HOME = "/var/lib/whisper-server";
         XDG_CACHE_HOME = "/var/lib/whisper-server/cache";
+      } // lib.optionalAttrs (cfg.vulkanDevice != null) {
+        # On wolf-rig Vulkan device 0 is the iGPU; the 9070 XT comes second.
+        GGML_VK_VISIBLE_DEVICES = cfg.vulkanDevice;
       };
       serviceConfig = {
         ExecStart = lib.escapeShellArgs [
@@ -180,7 +200,7 @@ in
 
     services.ollama = {
       enable = true;
-      package = pkgs.ollama-rocm;
+      package = cfg.llmPackage;
       # The firewall below keeps everyone but cfg.allowedSources out.
       host = "0.0.0.0";
       port = cfg.llmPort;

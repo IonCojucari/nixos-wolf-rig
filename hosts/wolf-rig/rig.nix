@@ -26,6 +26,14 @@
   # The transcribe command as a web page, for files from a phone (port 8091).
   rig.whisper.web.enable = true;
 
+  # Whisper (transcribe, the web page, the voice stack) on the RX 9070 XT:
+  # Vulkan lists the iGPU as device 0 and the card as device 1.
+  rig.whisper.vulkanDevice = "1";
+
+  # Voice stack: ports, models and who may reach it are rig.voice.* options
+  # (modules/voice-stack.nix); the telephone system's address goes in the
+  # private rig.toml ([rig.voice] allowedSources).
+
   # ---------------------------------------------------------------------------
   # Streaming
   # ---------------------------------------------------------------------------

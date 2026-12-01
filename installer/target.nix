@@ -15,10 +15,13 @@
 # question; the flake builds this file once per answer (mkTarget in
 # flake.nix) and the stick carries them all.
 #
-# Whisper (modules/whisper.nix) is not part of any of them: its model alone
-# is 3 GB, more than the rest of the system's closure that matters on a USB
-# stick. It is one switch in the per-host configuration the installer writes
-# to /etc/nixos, off until the owner turns it on.
+# Whisper (modules/whisper.nix) and the voice stack (modules/voice-stack.nix)
+# are not part of any of them: their models are 3 GB and 1.6 GB (plus the
+# language model Ollama downloads), more than the rest of the system's
+# closure that matters on a USB stick, and the voice stack's ports are for
+# one particular telephone system. Each is one switch in the per-host
+# configuration the installer writes to /etc/nixos, off until the owner
+# turns it on.
 
 {
   imports = [
@@ -35,6 +38,10 @@
   networking.hostName = lib.mkForce "";
 
   rig.modules.whisper = lib.mkForce false;
+  rig.modules.voice = lib.mkForce false;
+  # wolf-rig's card is Vulkan device 1 (after its iGPU); an unknown machine
+  # gets whisper.cpp's own pick until its owner sets one.
+  rig.whisper.vulkanDevice = lib.mkForce null;
 
   # Personal settings come from files the installer writes, not from the
   # image, so the same ISO can be handed to anyone: the Monero address, and

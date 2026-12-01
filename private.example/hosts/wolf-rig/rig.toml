@@ -24,6 +24,7 @@
 # mqtt = false          # also needs [rig.mqtt] broker and /etc/mqtt/password
 # tailscale = true
 # whisper = true        # the `transcribe` command, a 3 GB model
+# voice = true          # whisper-server + Ollama for a telephone system
 # gitlab = false        # also needs [rig.gitlab] host
 # gitlabRunner = false
 # tcpBbr = false
@@ -48,3 +49,12 @@
 # [rig.wolf]
 # advertiseTailnetRoute = true
 # natTailnetPeers = [ "100.64.0.10" ]
+
+# [rig.whisper.web]
+# enable = true         # `transcribe` as a web page, port 8091
+
+# [rig.voice]
+# Who may reach whisper-server, Ollama and the call signal besides the
+# tailnet: the telephone system's machine. Default: rig.lanCidrs.
+# allowedSources = [ "192.168.1.50/32" ]
+# llmModels = [ "gemma4:12b" ]
