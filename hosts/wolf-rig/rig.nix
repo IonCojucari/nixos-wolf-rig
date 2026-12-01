@@ -17,7 +17,7 @@
     mqtt = false; # needs a broker and /etc/mqtt/password
     tailscale = true; # remote streaming and SSH
     whisper = true; # the `transcribe` command (3 GB model)
-    voice = true; # whisper-server for the phone system (port 8092)
+    voice = true; # whisper-server + Ollama for the phone system (ports 8092, 11434)
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;

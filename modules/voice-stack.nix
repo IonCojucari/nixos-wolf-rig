@@ -1,11 +1,14 @@
 { config, lib, pkgs, ... }:
 
-# The GPU half of a phone voice stack: whisper.cpp's HTTP server
-# (`whisper-server`) on the RX 9070 XT, for a telephone system (Asterisk on
-# another machine) that sends it a caller's recorded answer and reads back
-# the text. Everything else of that stack (the telephone system, its
-# database, the speech synthesis) runs elsewhere; only what needs the GPU
-# lives here.
+# The GPU half of a phone voice stack, for a telephone system (Asterisk on
+# another machine) that plays a fixed script to callers:
+#   - whisper.cpp's HTTP server (`whisper-server`) turns a caller's recorded
+#     answer into text;
+#   - Ollama reads that text and fills in the script's blanks (what the
+#     caller wants, a name, a date, yes or no) as JSON. It never talks to the
+#     caller: every sentence the caller hears is a recording.
+# Everything else of that stack (the telephone system, the calendar, the
+# speech synthesis) runs elsewhere; only what needs the GPU lives here.
 #
 # large-v3-turbo rather than large-v3 (what `transcribe` uses): a phone
 # answer is a few seconds, the caller is waiting for the reply, and turbo
@@ -17,7 +20,11 @@
 # too, and this server sleeps between requests, so it would keep the miner
 # stopped for good.
 #
-# API:  curl -F file=@answer.wav -F response_format=json http://<rig>:8092/inference
+# Ollama (port 11434, the language model): models in rig.voice.llmModels stay
+# loaded OLLAMA_KEEP_ALIVE after the last request, then free the VRAM for
+# games. The telephone system sends {"think": false, "format": <JSON schema>}.
+#
+# API:  curl -F file=@answer.wav -F response_format=json http://<rig>:8092/v1/audio/transcriptions
 # Any format ffmpeg reads is accepted (--convert); the reply is {"text": ...}.
 #
 # Call signal (port 8093): the telephone system says when a call starts and
@@ -71,7 +78,7 @@ in
   imports = [ ./lan.nix ];
 
   options.rig.voice = {
-    enable = lib.mkEnableOption "whisper-server, speech-to-text over HTTP for a telephone system";
+    enable = lib.mkEnableOption "whisper-server and Ollama, speech-to-text and answer analysis over HTTP for a telephone system";
 
     port = lib.mkOption {
       type = lib.types.port;
@@ -85,6 +92,30 @@ in
       description = "Port of the call start/end signal (stops mining during a call).";
     };
 
+    inferencePath = lib.mkOption {
+      type = lib.types.str;
+      default = "/v1/audio/transcriptions";
+      description = ''
+        Path of the transcription endpoint. The OpenAI one by default, so any
+        client of OpenAI's speech-to-text API can use it as is.
+      '';
+    };
+
+    llmPort = lib.mkOption {
+      type = lib.types.port;
+      default = 11434;
+      description = "Port of Ollama.";
+    };
+
+    llmModels = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "gemma4:12b" ];
+      description = ''
+        Ollama models pulled at boot. gemma4:12b (8 GB of VRAM) fills the
+        script's blanks in about 1.5 s with its thinking turned off.
+      '';
+    };
+
     language = lib.mkOption {
       type = lib.types.str;
       default = "fr";
@@ -96,8 +127,8 @@ in
       default = config.rig.lanCidrs;
       defaultText = lib.literalExpression "config.rig.lanCidrs";
       description = ''
-        Source addresses outside the tailnet allowed to reach whisper-server:
-        the telephone system's machine. The tailnet (tailscale0) is always
+        Source addresses outside the tailnet allowed to reach whisper-server
+        and Ollama: the telephone system's machine. The tailnet (tailscale0) is always
         allowed. There is no login: anyone who can reach the port can use it.
       '';
     };
@@ -123,6 +154,7 @@ in
           "--model" model
           "--host" "0.0.0.0"
           "--port" (toString cfg.port)
+          "--inference-path" cfg.inferencePath
           "--language" cfg.language
           "--vad"
           "--vad-model" vadModel
@@ -143,6 +175,21 @@ in
         NoNewPrivileges = true;
         # A game stream comes first on this GPU.
         Nice = 10;
+      };
+    };
+
+    services.ollama = {
+      enable = true;
+      package = pkgs.ollama-rocm;
+      # The firewall below keeps everyone but cfg.allowedSources out.
+      host = "0.0.0.0";
+      port = cfg.llmPort;
+      loadModels = cfg.llmModels;
+      environmentVariables = {
+        # Kept in VRAM between calls of a busy morning, freed for games after.
+        OLLAMA_KEEP_ALIVE = "30m";
+        OLLAMA_MAX_LOADED_MODELS = "1";
+        OLLAMA_CONTEXT_LENGTH = "4096";
       };
     };
 
@@ -175,10 +222,10 @@ in
     };
     systemd.tmpfiles.rules = [ "d ${flagDir} 0755 root root -" ];
 
-    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.signalPort ];
+    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.signalPort cfg.llmPort ];
     networking.firewall.extraInputRules =
       lib.optionalString (cfg.allowedSources != [ ]) ''
-        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${toString cfg.port}, ${toString cfg.signalPort} } accept
+        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${toString cfg.port}, ${toString cfg.signalPort}, ${toString cfg.llmPort} } accept
       '';
   };
 }
