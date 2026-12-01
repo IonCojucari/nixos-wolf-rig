@@ -296,6 +296,7 @@ cat > "/mnt/etc/nixos/hosts/$host/default.nix" <<EOF
     mqtt = false; # needs rig.mqtt.broker and /etc/mqtt/password
     tailscale = true; # then: sudo tailscale up
     whisper = false; # speech-to-text, downloads a 3 GB model
+    voice = false; # whisper-server + Ollama for a telephone system (rig.voice.allowedSources)
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;

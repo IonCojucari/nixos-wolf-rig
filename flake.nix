@@ -60,6 +60,7 @@
         ./modules/power.nix
         ./modules/mqtt.nix
         ./modules/wolf.nix
+        ./modules/wolf-steam-mesa.nix
         ./modules/tailscale.nix
         ./modules/gaming-guard.nix
         ./modules/whisper.nix
