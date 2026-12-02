@@ -29,6 +29,15 @@
 # API:  curl -F file=@answer.wav -F response_format=json http://<rig>:8092/v1/audio/transcriptions
 # Any format ffmpeg reads is accepted (--convert); the reply is {"text": ...}.
 #
+# Parakeet (port 8094): NVIDIA's Parakeet TDT 0.6B v3 on the CPU, same request
+# as whisper-server's. On 122 test answers through a phone line (synthetic
+# voices, Google FLEURS speakers, a real call) it made half the word errors
+# of large-v3-turbo (6.4 % against 12.8 %; 2.7 % against 8.1 % on the real
+# call) in 0.3 s instead of 0.8 s. Whisper still writes names better
+# (12/15 against 7/15), so the telephone system asks it for names and e-mail
+# addresses and Parakeet for everything else (cabinet-dentaire tests/stt).
+#   curl -F file=@answer.wav http://<rig>:8094/v1/audio/transcriptions
+#
 # Call signal (port 8093): the telephone system says when a call starts and
 # ends, so the miner is stopped for the whole call (rig.gamingGuard) instead
 # of competing with whisper for the CPU: sixteen RandomX threads made the
@@ -51,6 +60,25 @@ let
     url = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin";
     sha256 = "11v9zgvwkihs750kmdiswd49q7bwvwfm081sk213mdgfhnvnk8ia";
   };
+
+  # Parakeet TDT 0.6B v3, ONNX export of istupakov (full precision: the int8
+  # one of sherpa-onnx made three times the errors). onnxruntime refuses
+  # weights behind a symlink leaving the model's directory, hence the copy.
+  parakeetRev = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
+  parakeetFile = name: sha256: pkgs.fetchurl {
+    url = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/${parakeetRev}/${name}";
+    inherit sha256;
+    name = "parakeet-${name}";
+  };
+  parakeetModel = pkgs.runCommand "parakeet-tdt-0.6b-v3-onnx" { } ''
+    mkdir $out
+    cp ${parakeetFile "config.json" "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"} $out/config.json
+    cp ${parakeetFile "vocab.txt" "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"} $out/vocab.txt
+    cp ${parakeetFile "encoder-model.onnx" "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1"} $out/encoder-model.onnx
+    cp ${parakeetFile "encoder-model.onnx.data" "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"} $out/encoder-model.onnx.data
+    cp ${parakeetFile "decoder_joint-model.onnx" "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"} $out/decoder_joint-model.onnx
+  '';
+  parakeetPython = pkgs.python3.withPackages (ps: [ ps.onnx-asr ps.onnxruntime ps.numpy ]);
 
   cfg = config.rig.voice;
   flagDir = config.rig.gamingGuard.busyFlagDir;
@@ -88,6 +116,12 @@ in
       type = lib.types.port;
       default = 8092;
       description = "Port of whisper-server.";
+    };
+
+    parakeetPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8094;
+      description = "Port of the Parakeet speech-to-text server (CPU).";
     };
 
     signalPort = lib.mkOption {
@@ -236,6 +270,29 @@ in
       };
     };
 
+    systemd.services.parakeet-server = {
+      description = "Parakeet TDT 0.6B v3 speech-to-text server (CPU)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe parakeetPython)
+          ./parakeet-server.py
+          parakeetModel
+          (toString cfg.parakeetPort)
+        ];
+        DynamicUser = true;
+        Restart = "on-failure";
+        RestartSec = 5;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        NoNewPrivileges = true;
+        # The miner is stopped during a call (call signal below); a game stream comes first.
+        Nice = 10;
+      };
+    };
+
     services.ollama = {
       enable = true;
       package = cfg.llmPackage;
@@ -317,10 +374,10 @@ in
     };
     systemd.tmpfiles.rules = [ "d ${flagDir} 0755 root root -" ];
 
-    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.signalPort cfg.llmPort ];
+    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.parakeetPort cfg.signalPort cfg.llmPort ];
     networking.firewall.extraInputRules =
       lib.optionalString (cfg.allowedSources != [ ]) ''
-        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${toString cfg.port}, ${toString cfg.signalPort}, ${toString cfg.llmPort} } accept
+        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${toString cfg.port}, ${toString cfg.parakeetPort}, ${toString cfg.signalPort}, ${toString cfg.llmPort} } accept
       '';
   };
 }
