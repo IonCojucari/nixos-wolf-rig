@@ -79,6 +79,16 @@ let
     (lib.replaceStrings [ "@modelSrc@" "@weights@" ] [ "${mossformer2Src}" "${mossformer2Weights}" ]
       (builtins.readFile ./whisper-denoise.py));
 
+  # rig.whisper.vulkanDevice: which Vulkan device whisper.cpp runs on
+  # (it takes the first one it sees). Lines of the script below, column 0
+  # like the rest of it once Nix strips the indentation.
+  vulkanExport = lib.optionalString (cfg.vulkanDevice != null) (lib.concatStringsSep "\n" [
+    "# Vulkan enumerates the 9800X3D's iGPU as device 0 and the RX 9070 XT"
+    "# as device 1, and whisper.cpp takes the first one it sees."
+    "export GGML_VK_VISIBLE_DEVICES=\"\${GGML_VK_VISIBLE_DEVICES:-${cfg.vulkanDevice}}\""
+    ""
+  ]);
+
   transcribe = pkgs.writeShellApplication {
     name = "transcribe";
     runtimeInputs = [ pkgs.ffmpeg-headless pkgs.whisper-cpp-vulkan denoise ];
@@ -95,10 +105,7 @@ let
       clean="$(mktemp --suffix=.wav)"
       trap 'rm -f "$wav" "$raw" "$clean"' EXIT
 
-      # Vulkan enumerates the 9800X3D's iGPU as device 0 and the RX 9070 XT
-      # as device 1, and whisper.cpp takes the first one it sees.
-      export GGML_VK_VISIBLE_DEVICES="''${GGML_VK_VISIBLE_DEVICES:-1}"
-
+      ${vulkanExport}
       # whisper.cpp only accepts 16 kHz mono PCM.
       range=()
       if [ -n "''${WHISPER_START:-}" ]; then
@@ -162,6 +169,19 @@ in
 
   options.rig.whisper = {
     enable = lib.mkEnableOption "speech-to-text with whisper.cpp (the `transcribe` command)";
+
+    vulkanDevice = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "1";
+      description = ''
+        Vulkan device index whisper.cpp runs on (GGML_VK_VISIBLE_DEVICES),
+        for `transcribe`, the web page and, by default, rig.voice. null lets
+        whisper.cpp take the first device, which is right with one GPU. With
+        an iGPU next to the graphics card the iGPU usually comes first, so the
+        card is "1" (`vulkaninfo --summary` lists them).
+      '';
+    };
 
     web = {
       enable = lib.mkEnableOption ''

@@ -17,7 +17,7 @@
     mqtt = false; # needs a broker and /etc/mqtt/password
     tailscale = true; # remote streaming and SSH
     whisper = true; # the `transcribe` command (3 GB model)
-    voice = true; # whisper-server for the phone system (port 8092)
+    voice = true; # whisper-server + Ollama for the phone system (ports 8092, 11434)
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;
@@ -25,6 +25,14 @@
 
   # The transcribe command as a web page, for files from a phone (port 8091).
   rig.whisper.web.enable = true;
+
+  # Whisper (transcribe, the web page, the voice stack) on the RX 9070 XT:
+  # Vulkan lists the iGPU as device 0 and the card as device 1.
+  rig.whisper.vulkanDevice = "1";
+
+  # Voice stack: ports, models and who may reach it are rig.voice.* options
+  # (modules/voice-stack.nix); the telephone system's address goes in the
+  # private rig.toml ([rig.voice] allowedSources).
 
   # ---------------------------------------------------------------------------
   # Streaming

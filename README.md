@@ -118,7 +118,8 @@ Each part of the system is a module with one switch, all in one block:
 | `power` | Wake-on-LAN and remote shutdown for Home Assistant |
 | `mqtt` | announces the rig to Home Assistant; needs `power`, `rig.mqtt.broker` and `/etc/mqtt/password` |
 | `tailscale` | a tailnet address, for remote streaming and SSH |
-| `whisper` | speech-to-text, the `transcribe` command (a 3 GB model) |
+| `whisper` | speech-to-text, the `transcribe` command (a 3 GB model); `rig.whisper.web.enable` adds a web page for it (port 8091, LAN and tailnet) |
+| `voice` | speech-to-text and answer analysis over HTTP for a telephone system on another machine: whisper-server (8092), Ollama (11434), a call start/end signal that pauses mining (8093). Open to the tailnet and `rig.voice.allowedSources` (default `rig.lanCidrs`); no login |
 | `gitlab` | GitLab CE; needs `rig.gitlab.host` |
 | `gitlabRunner` | GitLab Runner with the Docker executor |
 | `tcpBbr` | BBR congestion control |
@@ -137,6 +138,11 @@ Where the block is:
 
 Then `sudo nixos-rebuild switch`. A module that is switched off keeps its
 settings; they are just not used.
+
+The offline installer asks only for `streaming` and `mining`; `whisper` and
+`voice` are off on an installed machine (their models are too big for the
+stick) until switched on there. With an iGPU next to the graphics card, set
+`rig.whisper.vulkanDevice = "1"` so whisper (and `voice`) run on the card.
 
 ## Private settings
 
