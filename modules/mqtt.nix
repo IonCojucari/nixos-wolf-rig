@@ -433,6 +433,12 @@ let
       pub "$base/update" "$payload" || true
     }
 
+    if [ -d /etc/nixos/.git ] && [ -n "$(${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos status --porcelain 2>/dev/null)" ]; then
+      echo "rig-update: refusing to overwrite dirty git worktree in /etc/nixos" >&2
+      pub_status "$prev_ver" false
+      exit 1
+    fi
+
     pub_status "$prev_ver" true
 
     tmp=$(mktemp -d)
@@ -689,7 +695,27 @@ in
       description = "Update /etc/nixos from latest GitHub release and rebuild";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      path = [ pkgs.coreutils pkgs.gnutar pkgs.gzip pkgs.nix pkgs.git pkgs.curl pkgs.jq ];
+      restartIfChanged = false;
+      unitConfig.X-StopOnRemoval = false;
+      environment =
+        config.nix.envVars
+        // {
+          HOME = "/root";
+        }
+        // config.networking.proxy.envVars;
+      path = [
+        pkgs.coreutils
+        pkgs.gnutar
+        pkgs.xz.bin
+        pkgs.gzip
+        pkgs.git
+        pkgs.curl
+        pkgs.jq
+        config.nix.package.out
+        config.system.build.nixos-rebuild
+        config.programs.ssh.package
+        pkgs.systemd
+      ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${updater}";
