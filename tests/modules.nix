@@ -9,7 +9,8 @@
 #   - streaming does not start Wolf itself (its image is pulled from the
 #     network); it tests everything around it. Wolf running and streaming
 #     to a client is tests/stream.nix;
-#   - whisper has no test: enabling it puts a 3 GB model in the closure;
+#   - whisper and voice have no test: enabling them puts 3 GB / 1.6 GB of
+#     model in the closure (and Ollama would download its model at boot);
 #   - the interplay of mining and streaming is modules/gaming-guard-test.nix.
 { pkgs, lib, rigModules }:
 

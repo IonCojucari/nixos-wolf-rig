@@ -21,6 +21,9 @@ cp -r "hosts/$from" "hosts/$name"
 
 sed -i -E "s|^(\s*networking\.hostName = )\"[^\"]*\";|\1\"$name\";|" "hosts/$name/default.nix"
 sed -i -E "s|^(\s*workerName = ).*;|\1\"$name\";|" "hosts/$name/rig.nix"
+# The voice stack serves one particular telephone system: off on a copy
+# until its owner points one at it (rig.voice.allowedSources).
+sed -i -E "s|^(\s*voice = )true;|\1false;|" "hosts/$name/rig.nix"
 
 cat > "hosts/$name/disks.nix" <<'EOF'
 {
@@ -51,8 +54,12 @@ Created hosts/$name (from hosts/$from). Before installing, edit:
   hosts/$name/default.nix  time zone, keymap, CPU microcode (amd/intel),
                            users
   private rig.toml         admin name and SSH keys (see private.example/)
-  hosts/$name/rig.nix      wallet, MQTT broker (or rig.mqtt.enable = false),
-                           power.controlUser, advertiseTailnetRoute
+  hosts/$name/rig.nix      rig.modules: what the machine runs (streaming,
+                           mining, whisper, ...; copied from $from; voice
+                           starts off),
+                           wallet, MQTT broker (or rig.mqtt.enable = false),
+                           power.controlUser, advertiseTailnetRoute,
+                           rig.whisper.vulkanDevice (null with one GPU)
 
 Then:
   scripts/mk-secrets.sh $name
