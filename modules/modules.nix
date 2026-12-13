@@ -37,6 +37,7 @@ in
     gitlab = switch "GitLab CE behind nginx (rig.gitlab, needs rig.gitlab.host).";
     gitlabRunner = switch "GitLab Runner with the Docker executor (rig.gitlabRunner).";
     tcpBbr = switch "BBR TCP congestion control (rig.tcpBbr).";
+    beszel = switch "Beszel system monitoring agent (rig.beszel, needs hubUrl, key and /etc/beszel/token.env).";
   };
 
   config.rig = {
@@ -50,6 +51,7 @@ in
     gitlab.enable = lib.mkDefault cfg.gitlab;
     gitlabRunner.enable = lib.mkDefault cfg.gitlabRunner;
     tcpBbr.enable = lib.mkDefault cfg.tcpBbr;
+    beszel.enable = lib.mkDefault cfg.beszel;
 
     # Not a switch of its own: the guard stops the miner while something
     # else needs the CPU, so it is on exactly when there is a miner and

@@ -79,7 +79,8 @@ let
     ${pkgs.jq}/bin/jq -nc --arg w "$worker" --arg mac "$mac" \
       --arg avty "{{ 'offline' if value in ['offline','shutting-down'] else 'online' }}" \
       --argjson reboot ${lib.boolToString power.allowReboot} \
-      --argjson suspend ${lib.boolToString power.allowSuspend} '
+      --argjson suspend ${lib.boolToString power.allowSuspend} \
+      --arg update_repo ${lib.escapeShellArg cfg.updateRepo} '
       # Availability is derived from the state topic, and declared per
       # component rather than once on the device, because exactly one entity
       # must NOT have it: the state sensor. An unavailable entity shows no
@@ -116,6 +117,14 @@ let
         + (if $suspend then
              { sleep: ({ p: "button", name: "Sleep", cmd_t: "rig/\($w)/cmd",
                          uniq_id: "rig-\($w)-sleep", pl_prs: "sleep" } + $away) }
+           else {} end)
+        + (if $update_repo != "" then
+             { nixos_update: ({ p: "update", name: "NixOS configuration",
+                                uniq_id: "rig-\($w)-nixos-update",
+                                stat_t: "rig/\($w)/update",
+                                cmd_t: "rig/\($w)/cmd",
+                                pl_inst: "update",
+                                ent_cat: "config" } + $away) }
            else {} end)
         )
       }' \
@@ -216,10 +225,55 @@ let
 
       ${discovery}
 
+      installed_ver() {
+        if [ -s /etc/nixos/.release ]; then
+          head -n 1 /etc/nixos/.release | tr -d '\r\n'
+        elif [ -d /etc/nixos/.git ]; then
+          ${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos describe --tags --exact-match 2>/dev/null \
+            || ${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos rev-parse --short HEAD 2>/dev/null \
+            || echo "unknown"
+        else
+          echo "unknown"
+        fi
+      }
+
+      publish_update() {
+        local repo=${lib.escapeShellArg cfg.updateRepo}
+        [ -n "$repo" ] || return 0
+        local rel tag url summary inst in_prog payload
+        rel=$(${pkgs.curl}/bin/curl -fsS --max-time 15 \
+          -H "Accept: application/vnd.github+json" \
+          -H "User-Agent: rig-mqtt" \
+          "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null) || return 0
+        tag=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '.tag_name // empty')
+        [ -n "$tag" ] || return 0
+        url=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '.html_url // ""')
+        summary=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '(.body // "") | gsub("\r"; "") | .[0:240]')
+        inst=$(installed_ver)
+        if ${pkgs.systemd}/bin/systemctl is-active -q rig-update.service 2>/dev/null; then
+          in_prog=true
+        else
+          in_prog=false
+        fi
+        payload=$(${pkgs.jq}/bin/jq -nc \
+          --arg inst "$inst" --arg latest "$tag" --arg url "$url" \
+          --arg sum "$summary" --argjson prog "$in_prog" \
+          '{installed_version: $inst, latest_version: $latest, title: "NixOS Config", release_url: $url, release_summary: $sum, in_progress: $prog}')
+        pub "$base/update" "$payload" || true
+      }
+
+      last_update_check=0
       while :; do
         pub "$base/state" "$(state)" || true
         temp=$(temperature)
         if [ -n "$temp" ]; then pub "$base/temperature" "$temp" || true; fi
+        if [ -n ${lib.escapeShellArg cfg.updateRepo} ]; then
+          now_s=$(date +%s)
+          if [ $((now_s - last_update_check)) -ge ${toString cfg.updateCheckInterval} ]; then
+            publish_update || true
+            last_update_check=$now_s
+          fi
+        fi
         sleep ${toString cfg.interval}
       done
     ) &
@@ -272,6 +326,11 @@ let
           shutdown) /run/current-system/sw/bin/rig-power off ;;
           restart)  /run/current-system/sw/bin/rig-power reboot ;;
           sleep)    /run/current-system/sw/bin/rig-power suspend ;;
+          update)
+            if [ -n ${lib.escapeShellArg cfg.updateRepo} ]; then
+              ${pkgs.systemd}/bin/systemctl start --no-block rig-update.service || true
+            fi
+            ;;
           *)        echo "rig-mqtt: ignoring unknown command $cmd" >&2 ;;
         esac
       done
@@ -335,6 +394,83 @@ let
     pub "$base/state" shutting-down
   '';
 
+  updater = pkgs.writeShellScript "rig-update" ''
+    set -euo pipefail
+    ${setup}
+
+    repo=${lib.escapeShellArg cfg.updateRepo}
+    [ -n "$repo" ] || { echo "rig-update: updateRepo is empty" >&2; exit 1; }
+
+    installed_ver() {
+      if [ -s /etc/nixos/.release ]; then
+        head -n 1 /etc/nixos/.release | tr -d '\r\n'
+      elif [ -d /etc/nixos/.git ]; then
+        ${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos describe --tags --exact-match 2>/dev/null \
+          || ${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos rev-parse --short HEAD 2>/dev/null \
+          || echo "unknown"
+      else
+        echo "unknown"
+      fi
+    }
+
+    rel=$(${pkgs.curl}/bin/curl -fsS --max-time 20 \
+      -H "Accept: application/vnd.github+json" \
+      -H "User-Agent: rig-update" \
+      "https://api.github.com/repos/$repo/releases/latest")
+    tag=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '.tag_name // empty')
+    url=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '.html_url // ""')
+    summary=$(printf '%s' "$rel" | ${pkgs.jq}/bin/jq -r '(.body // "") | gsub("\r"; "") | .[0:240]')
+    [ -n "$tag" ] || { echo "rig-update: no latest release tag found for $repo" >&2; exit 1; }
+
+    prev_ver=$(installed_ver)
+    pub_status() {
+      local inst="$1" prog="$2"
+      local payload
+      payload=$(${pkgs.jq}/bin/jq -nc \
+        --arg inst "$inst" --arg latest "$tag" --arg url "$url" \
+        --arg sum "$summary" --argjson prog "$prog" \
+        '{installed_version: $inst, latest_version: $latest, title: "NixOS Config", release_url: $url, release_summary: $sum, in_progress: $prog}')
+      pub "$base/update" "$payload" || true
+    }
+
+    if [ -d /etc/nixos/.git ] && [ -n "$(${pkgs.git}/bin/git -c safe.directory=/etc/nixos -C /etc/nixos status --porcelain 2>/dev/null)" ]; then
+      echo "rig-update: refusing to overwrite dirty git worktree in /etc/nixos" >&2
+      pub_status "$prev_ver" false
+      exit 1
+    fi
+
+    pub_status "$prev_ver" true
+
+    tmp=$(mktemp -d)
+    rollback() {
+      rm -rf "$tmp" /etc/nixos.next
+      if [ -d /etc/nixos.prev ] && [ ! -f /etc/nixos/.update-committed ]; then
+        rm -rf /etc/nixos
+        mv /etc/nixos.prev /etc/nixos
+      fi
+      pub_status "$(installed_ver)" false
+    }
+    trap rollback ERR
+
+    ${pkgs.curl}/bin/curl -fsSL --max-time 60 \
+      -H "User-Agent: rig-update" \
+      "https://api.github.com/repos/$repo/tarball/$tag" -o "$tmp/release.tar.gz"
+    rm -rf /etc/nixos.next /etc/nixos.prev
+    mkdir -p /etc/nixos.next
+    ${pkgs.gnutar}/bin/tar -xzf "$tmp/release.tar.gz" --strip-components=1 -C /etc/nixos.next
+    [ -f /etc/nixos.next/flake.nix ] || { echo "rig-update: tarball missing flake.nix" >&2; exit 1; }
+    printf '%s\n' "$tag" > /etc/nixos.next/.release
+
+    mv /etc/nixos /etc/nixos.prev
+    mv /etc/nixos.next /etc/nixos
+
+    /run/current-system/sw/bin/rig-rebuild switch
+    touch /etc/nixos/.update-committed
+    rm -rf /etc/nixos.prev /etc/nixos/.update-committed "$tmp"
+    pub_status "$tag" false
+    echo "rig-update: updated cleanly to $tag"
+  '';
+
 in
 {
   imports = [ ./mining.nix ./power.nix ];
@@ -394,6 +530,23 @@ in
         Assistant can be wrong about a rig that has just started hashing.
       '';
     };
+
+    updateRepo = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "owner/nixos-wolf-rig";
+      description = ''
+        GitHub owner/repo whose Releases feed a Home Assistant MQTT update
+        entity on this rig's device (Settings -> System -> Updates). Empty
+        disables the update entity and makes no external requests.
+      '';
+    };
+
+    updateCheckInterval = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 3600;
+      description = "Seconds between GitHub latest-release checks.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -436,6 +589,27 @@ in
         # pointless.
         Restart = "on-failure";
         RestartSec = 10;
+        CapabilityBoundingSet = "";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ runtimeDir ];
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@mount" "~@reboot" "~@swap" "~@clock" "~@module" "~@raw-io" "~@debug" ];
       };
     };
 
@@ -476,8 +650,30 @@ in
         # publish begins. Whatever happens, the rig is a quarter of a minute
         # from powering off.
         TimeoutStopSec = 15;
+        CapabilityBoundingSet = "";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ runtimeDir ];
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@mount" "~@reboot" "~@swap" "~@clock" "~@module" "~@raw-io" "~@debug" ];
       };
     };
+    systemd.tmpfiles.rules = [ "d ${runtimeDir} 0700 root root -" ];
 
     # Coming back from `rig-power suspend`, on the same NixOS-specific target
     # modules/power.nix explains at length for rig-wol-resume.
@@ -495,6 +691,37 @@ in
     # socket eventually and the unit restarts on its own. This turns "within a
     # minute or two" into "on resume", which matters because a rig is usually
     # woken by something that wants to use it now.
+    systemd.services.rig-update = lib.mkIf (cfg.updateRepo != "") {
+      description = "Update /etc/nixos from latest GitHub release and rebuild";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      restartIfChanged = false;
+      unitConfig.X-StopOnRemoval = false;
+      environment =
+        config.nix.envVars
+        // {
+          HOME = "/root";
+        }
+        // config.networking.proxy.envVars;
+      path = [
+        pkgs.coreutils
+        pkgs.gnutar
+        pkgs.xz.bin
+        pkgs.gzip
+        pkgs.git
+        pkgs.curl
+        pkgs.jq
+        config.nix.package.out
+        config.system.build.nixos-rebuild
+        config.programs.ssh.package
+        pkgs.systemd
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${updater}";
+      };
+    };
+
     systemd.services.rig-mqtt-resume = {
       description = "Reconnect the MQTT agent after resume from suspend";
       wantedBy = [ "post-resume.target" ];

@@ -1,0 +1,10 @@
+# Stand-in private settings for CI only.
+
+[rig.admin]
+sshKeys = [ "ssh-ed25519 AAAA... ci@example.invalid" ]
+
+[rig.disk]
+system = "/dev/disk/by-id/ci-system-disk"
+
+[rig.mining.pool]
+wallet = "CI_NOT_A_WALLET"
