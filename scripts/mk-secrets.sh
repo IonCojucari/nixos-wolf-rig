@@ -89,8 +89,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$DIR/etc/xmrig" "$DIR/etc/mqtt"
-chmod 755 "$DIR" "$DIR/etc" "$DIR/etc/xmrig" "$DIR/etc/mqtt"
+mkdir -p "$DIR/etc/xmrig" "$DIR/etc/mqtt" "$DIR/etc/beszel"
+chmod 755 "$DIR" "$DIR/etc" "$DIR/etc/xmrig" "$DIR/etc/mqtt" "$DIR/etc/beszel"
 
 # --------------------------------------------------------------------------
 # XMRig HTTP API bearer token. One per rig: a shared token means one leak
@@ -140,6 +140,28 @@ done
 unset mq1 mq2
 
 # --------------------------------------------------------------------------
+# Beszel Hub Universal Token (optional).
+# --------------------------------------------------------------------------
+echo
+echo "--------------------------------------------------------------"
+echo " Beszel Universal Token for $RIG"
+echo
+echo " Optional: enables outbound WebSocket registration with Beszel Hub"
+echo " when rig.modules.beszel is enabled."
+echo "--------------------------------------------------------------"
+
+BESZEL_SET=
+read -rsp "Beszel Universal Token (empty to skip): " bt1; echo
+if [ -n "$bt1" ]; then
+  printf 'TOKEN=%s\n' "$bt1" > "$DIR/etc/beszel/token.env"
+  chmod 600 "$DIR/etc/beszel/token.env"
+  BESZEL_SET=1
+else
+  echo "  -> skipped; no /etc/beszel/token.env on this rig."
+fi
+unset bt1
+
+# --------------------------------------------------------------------------
 # Console password for the administrator.
 #
 # The account is in wheel with passwordless sudo, so this is a root password in
@@ -187,6 +209,7 @@ cat <<EOF
 Wrote $DIR
   etc/xmrig/token       0600  XMRig API bearer token
   etc/mqtt/password     0600  $([ -n "$MQTT_SET" ] && echo "MQTT password for user 'miner'" || echo 'not written (rig will not announce itself)')
+  etc/beszel/token.env  0600  $([ -n "$BESZEL_SET" ] && echo "Beszel Hub Universal Token" || echo 'not written (Beszel agent stays idle)')
   etc/$ADMIN.passwd  0600  $([ "$HASH" = '!' ] && echo 'locked (no console password)' || echo 'SHA-512 crypt hash')
 
 Install with:
