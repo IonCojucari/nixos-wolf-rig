@@ -158,6 +158,8 @@
     enable = true;
     settings = {
       PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitEmptyPasswords = false;
       PermitRootLogin = "no";
     };
   };

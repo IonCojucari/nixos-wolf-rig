@@ -1,71 +1,122 @@
-"""Parakeet TDT 0.6B v3 (NVIDIA, 25 European languages) over HTTP, for the
-telephone system: the same request as whisper-server's OpenAI endpoint.
+"""Parakeet TDT 0.6B v3 speech-to-text HTTP server (OpenAI-compatible).
 
-    curl -F file=@answer.wav http://<rig>:8094/v1/audio/transcriptions   → {"text": ...}
+    curl -F file=@answer.wav http://<rig>:8094/v1/audio/transcriptions  -> {"text": ...}
+    curl http://<rig>:8094/health                                       -> {"status": "ok"}
 
-The file is a WAV (mono or stereo, any rate); other form fields are ignored.
-Usage: parakeet-server <model dir> <port>
+Uses Starlette + Uvicorn for HTTP/multipart parsing and libsndfile (soundfile)
+for audio decoding (WAV/FLAC/OGG, PCM16/24/32/float, mono or multichannel).
+Usage: parakeet-server <model dir> <port> [inference path]
 """
 
+import asyncio
 import io
-import json
+import logging
+import os
 import sys
 import threading
 import time
-import wave
-from email.parser import BytesParser
-from email.policy import HTTP
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import numpy as np
 import onnx_asr
+import soundfile as sf
+import uvicorn
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
-model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", sys.argv[1])
-lock = threading.Lock()
-
-
-def read_wav(data):
-    with wave.open(io.BytesIO(data)) as w:
-        if w.getsampwidth() != 2:
-            raise ValueError("16-bit PCM WAV expected")
-        x = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
-        if w.getnchannels() > 1:
-            x = x.reshape(-1, w.getnchannels()).mean(axis=1)
-        return x, w.getframerate()
+MAX_UPLOAD_BYTES = int(os.environ.get("PARAKEET_MAX_UPLOAD_BYTES", str(50_000_000)))
+log = logging.getLogger("parakeet")
 
 
-class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
+def decode_audio(raw: bytes) -> tuple[object, int]:
+    """Decode audio bytes to mono float32 numpy array and sample rate."""
+    x, rate = sf.read(io.BytesIO(raw), dtype="float32", always_2d=False)
+    if getattr(x, "ndim", 1) > 1:
+        x = x.mean(axis=1)
+    return x, int(rate)
+
+
+def create_app(model, inference_path: str = "/v1/audio/transcriptions", max_upload_bytes: int = MAX_UPLOAD_BYTES) -> Starlette:
+    lock = threading.Lock()
+    path = "/" + inference_path.lstrip("/")
+
+    def _recognize_sync(x, rate: int) -> str:
+        with lock:
+            return model.recognize(x, sample_rate=rate) if len(x) else ""
+
+    async def health(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
+    async def transcribe(request: Request) -> JSONResponse:
+        cl = request.headers.get("content-length")
+        if cl is not None:
+            try:
+                if int(cl) > max_upload_bytes:
+                    return JSONResponse({"error": "payload too large"}, status_code=413)
+            except ValueError:
+                return JSONResponse({"error": "invalid content-length"}, status_code=400)
+
+        form = None
         try:
-            n = int(self.headers.get("Content-Length", 0))
-            if n > 50_000_000:
-                raise ValueError("file too large")
-            body = self.rfile.read(n)
-            msg = BytesParser(policy=HTTP).parsebytes(
-                b"Content-Type: " + self.headers.get("Content-Type", "").encode() + b"\r\n\r\n" + body
-            )
-            part = next(
-                (p for p in msg.iter_parts() if p.get_param("name", header="content-disposition") == "file"),
-                None,
-            )
-            if part is None:
-                raise ValueError("no 'file' field")
-            x, rate = read_wav(part.get_payload(decode=True))
-            t0 = time.monotonic()
-            with lock:
-                text = model.recognize(x, sample_rate=rate) if len(x) else ""
-            self.log_message("%.1f s of audio in %.2f s", len(x) / rate, time.monotonic() - t0)
-            self.reply(200, {"text": text})
-        except Exception as e:  # a bad request must not stop the server
-            self.reply(400, {"error": str(e)})
+            form = await request.form(max_files=4, max_fields=16, max_part_size=max_upload_bytes)
+            part = form.get("file")
+            if not isinstance(part, UploadFile):
+                return JSONResponse({"error": "missing 'file' upload"}, status_code=400)
+            raw = await part.read(max_upload_bytes + 1)
+            if len(raw) > max_upload_bytes:
+                return JSONResponse({"error": "payload too large"}, status_code=413)
+            if not raw:
+                return JSONResponse({"error": "empty audio file"}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "invalid multipart request"}, status_code=400)
+        finally:
+            if form is not None:
+                await form.close()
 
-    def reply(self, code, obj):
-        out = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
+        try:
+            x, rate = decode_audio(raw)
+        except Exception:
+            return JSONResponse({"error": "unsupported or corrupt audio"}, status_code=400)
+
+        t0 = time.monotonic()
+        try:
+            text = await run_in_threadpool(_recognize_sync, x, rate)
+        except Exception:
+            return JSONResponse({"error": "transcription failed"}, status_code=500)
+
+        dur = (len(x) / rate) if rate else 0.0
+        log.info("%.1f s audio in %.2f s", dur, time.monotonic() - t0)
+        return JSONResponse({"text": text})
+
+    return Starlette(
+        routes=[
+            Route("/health", health, methods=["GET"]),
+            Route(path, transcribe, methods=["POST"]),
+        ]
+    )
 
 
-ThreadingHTTPServer(("0.0.0.0", int(sys.argv[2])), Handler).serve_forever()
+def main() -> None:
+    if len(sys.argv) < 3 or len(sys.argv) > 4:
+        sys.exit("usage: parakeet-server <model dir> <port> [inference path]")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    model_dir = sys.argv[1]
+    port = int(sys.argv[2])
+    inference_path = sys.argv[3] if len(sys.argv) == 4 else "/v1/audio/transcriptions"
+    model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", model_dir)
+    app = create_app(model, inference_path=inference_path)
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=port,
+        log_level="warning",
+        server_header=False,
+        timeout_keep_alive=15,
+        limit_concurrency=16,
+    )
+
+
+if __name__ == "__main__":
+    main()

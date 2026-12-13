@@ -117,6 +117,7 @@ struct App {
     dir: PathBuf,
     transcribe: String,
     keep: Duration,
+    max_upload_bytes: u64,
     jobs: Mutex<HashMap<String, Job>>,
     /// The whole queue is paused; this file exists while it is.
     queue_paused: AtomicBool,
@@ -134,6 +135,9 @@ fn bad(m: &str) -> Error {
 }
 fn conflict(m: &str) -> Error {
     (StatusCode::CONFLICT, m.to_string())
+}
+fn too_large() -> Error {
+    (StatusCode::PAYLOAD_TOO_LARGE, "fișier prea mare".to_string())
 }
 fn not_found() -> Error {
     (StatusCode::NOT_FOUND, "nu există".to_string())
@@ -302,7 +306,7 @@ async fn upload(
     let dir = app.job_dir(&id);
     tokio::fs::create_dir_all(&dir).await.map_err(internal)?;
     let input = format!("audio.{}", ext_of(&name));
-    match receive(&dir.join(&input), body).await {
+    match receive(&dir.join(&input), body, app.max_upload_bytes).await {
         Ok(size) if size > 0 => {
             let t = now();
             let job = Job {
@@ -336,21 +340,40 @@ async fn upload(
             let _ = tokio::fs::remove_dir_all(&dir).await;
             Err(bad("fișierul e gol"))
         }
-        Err(e) => {
+        Err(ReceiveError::TooLarge) => {
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            Err(too_large())
+        }
+        Err(ReceiveError::Io(e)) => {
             let _ = tokio::fs::remove_dir_all(&dir).await;
             Err(internal(e))
         }
     }
 }
 
-async fn receive(path: &FsPath, body: Body) -> std::io::Result<u64> {
+#[derive(Debug)]
+enum ReceiveError {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for ReceiveError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+async fn receive(path: &FsPath, body: Body, max_bytes: u64) -> Result<u64, ReceiveError> {
     let file = tokio::fs::File::create(path).await?;
     let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
     let mut stream = body.into_data_stream();
     let mut n = 0u64;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(std::io::Error::other)?;
-        n += chunk.len() as u64;
+        let chunk = chunk.map_err(|e| ReceiveError::Io(std::io::Error::other(e)))?;
+        n = n.saturating_add(chunk.len() as u64);
+        if n > max_bytes {
+            return Err(ReceiveError::TooLarge);
+        }
         out.write_all(&chunk).await?;
     }
     out.flush().await?;
@@ -575,6 +598,7 @@ async fn download(
             (header::CONTENT_TYPE, ctype.to_string()),
             (header::CONTENT_DISPOSITION, disposition),
             (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         ],
         data,
     )
@@ -742,7 +766,12 @@ async fn run_transcribe(
                 signal_group(pid, libc::SIGTERM);
                 signal_group(pid, libc::SIGCONT);
             }
-            let _ = child.wait().await;
+            if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+                if let Some(pid) = pid {
+                    signal_group(pid, libc::SIGKILL);
+                }
+                let _ = child.wait().await;
+            }
             return Err(CANCELLED.to_string());
         }
     };
@@ -1127,6 +1156,7 @@ async fn main() {
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let listen = env("LISTEN", "[::]:8091");
     let keep_days = env("KEEP_DAYS", "7").parse::<f64>().unwrap_or(7.0).max(0.0);
+    let max_upload_mb = env("MAX_UPLOAD_MB", "4096").parse::<u64>().unwrap_or(4096).max(1);
 
     let jobs = load(&dir);
     let app = Arc::new(App {
@@ -1134,6 +1164,7 @@ async fn main() {
         dir,
         transcribe: env("TRANSCRIBE", "transcribe"),
         keep: Duration::from_secs_f64(keep_days * 86400.0),
+        max_upload_bytes: max_upload_mb.saturating_mul(1024 * 1024),
         jobs: Mutex::new(jobs),
         wake: Notify::new(),
         current: Mutex::new(None),
@@ -1149,7 +1180,8 @@ async fn main() {
     }
 
     let router = Router::new()
-        .route("/", get(|| async { Html(INDEX) }))
+        .route("/", get(|| async { ([(header::X_CONTENT_TYPE_OPTIONS, "nosniff")], Html(INDEX)) }))
+        .route("/health", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
         .route("/api/jobs", get(list))
         .route("/api/queue/pause", post(queue_pause))
         .route("/api/queue/resume", post(queue_resume))
@@ -1239,6 +1271,29 @@ mod tests {
         assert_eq!(p[0].start, 1343.8);
         assert_eq!(p[1].text, "două rânduri");
         assert_eq!(fmt_ts(p[1].end, ','), "01:00:01,500");
+    }
+
+    #[test]
+    fn sanitize_and_validate_helpers() {
+        assert!(valid_id("abc01239DEF"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("../etc/passwd"));
+        assert!(!valid_id("not-hex-id!"));
+        assert_eq!(clean_name("/tmp/../../curs.mp4"), "curs.mp4");
+        assert_eq!(clean_name("   "), "fisier");
+        assert_eq!(ext_of("lecție.MP4"), "mp4");
+        assert_eq!(ext_of("fără_ext"), "bin");
+        assert_eq!(ext_of("rău.exe_long_ext"), "bin");
+    }
+
+    #[tokio::test]
+    async fn receive_enforces_limit() {
+        let p = std::env::temp_dir().join(format!("ww-limit-{}.bin", std::process::id()));
+        let ok = receive(&p, Body::from(vec![1u8; 64]), 100).await;
+        assert!(matches!(ok, Ok(64)));
+        let too_big = receive(&p, Body::from(vec![1u8; 101]), 100).await;
+        assert!(matches!(too_big, Err(ReceiveError::TooLarge)));
+        let _ = std::fs::remove_file(&p);
     }
 }
 

@@ -388,6 +388,26 @@ in
         ExecStart = "${guard}";
         Restart = "always";
         RestartSec = 5;
+        CapabilityBoundingSet = "";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ "-/sys/devices/system/cpu/cpufreq" "-/sys/class/powercap" ];
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@mount" "~@reboot" "~@swap" "~@clock" "~@module" "~@raw-io" "~@debug" ];
       };
 
       # The guard is the thing that decides whether this machine games well.

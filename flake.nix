@@ -252,6 +252,21 @@
           inherit pkgs;
           nixosTest = pkgs.testers.nixosTest;
         };
+
+        parakeetServerTest =
+          let
+            py = pkgs.python3.withPackages (ps: [
+              ps.numpy
+              ps.soundfile
+              ps.starlette
+              ps.uvicorn
+              ps.python-multipart
+            ]);
+          in
+          pkgs.runCommand "parakeet-server-test" { } ''
+            ${py}/bin/python3 ${./tests/test-parakeet-server.py} ${./modules/parakeet-server.py}
+            touch $out
+          '';
       };
 
       formatter.${system} = pkgs.nixpkgs-fmt;
