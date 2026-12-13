@@ -251,4 +251,36 @@ lib.mapAttrs mkTest {
           assert machine.succeed(f"stat -c '%U %a' {dir}/runner.env").strip() == "root 400"
     '';
   };
+
+  mediaStorage = {
+    node = {
+      rig.modules.mediaStorage = true;
+      rig.mediaStorage.allowedClients = [ "127.0.0.1/32" "192.168.0.0/16" ];
+    };
+    script = c: ''
+      with subtest("nfs-server starts and creates media subdirectories"):
+          machine.wait_for_unit("nfs-server.service")
+          for d in ["/srv/media", "/srv/media/movies", "/srv/media/tv", "/srv/media/downloads"]:
+              machine.succeed(f"test -d {d}")
+
+      with subtest("exportfs exposes /srv/media with no_root_squash"):
+          exports = machine.succeed("exportfs -v")
+          assert "/srv/media" in exports, exports
+          assert "no_root_squash" in exports, exports
+
+      with subtest("NFSv4 mount supports writes and cross-directory hardlinks"):
+          machine.succeed("mkdir -p /mnt/nfs-test")
+          machine.succeed("mount -t nfs4 127.0.0.1:/srv/media /mnt/nfs-test")
+          machine.succeed("echo hello > /mnt/nfs-test/downloads/sample.mkv")
+          machine.succeed("ln /mnt/nfs-test/downloads/sample.mkv /mnt/nfs-test/movies/sample.mkv")
+          ino_dl = machine.succeed("stat -c '%i' /mnt/nfs-test/downloads/sample.mkv").strip()
+          ino_mv = machine.succeed("stat -c '%i' /mnt/nfs-test/movies/sample.mkv").strip()
+          assert ino_dl == ino_mv, f"hardlink inode mismatch: {ino_dl} != {ino_mv}"
+          machine.succeed("umount /mnt/nfs-test")
+
+      with subtest("nftables opens TCP 2049 only for allowedClients"):
+          rules = machine.succeed("nft list ruleset")
+          assert "2049" in rules and "192.168.0.0/16" in rules, rules
+    '';
+  };
 }

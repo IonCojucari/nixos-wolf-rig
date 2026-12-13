@@ -190,7 +190,8 @@ for h in "${hosts[@]}"; do
   flip "$h" "streaming only"    "mining = false; streaming = true;"  "1  "
   flip "$h" "mining only"       "streaming = false; mining = true;"  " 1 "
   flip "$h" "streaming + mining" "streaming = true; mining = true;"  "1 1 1"
-  flip "$h" "every module off"  "streaming = false; mining = false; power = false; mqtt = false; tailscale = false; whisper = false; voice = false; gitlab = false; gitlabRunner = false; tcpBbr = false; beszel = false;" "  "
+  flip "$h" "every module off"  "streaming = false; mining = false; power = false; mqtt = false; tailscale = false; whisper = false; voice = false; gitlab = false; gitlabRunner = false; tcpBbr = false; beszel = false; mediaStorage = false;" "  "
+  flip "$h" "mining + mediaStorage" "streaming = false; mining = true; mediaStorage = true;" " 1 "
   flip "$h" "mining + GitLab runner" "streaming = false; mining = true; gitlabRunner = true;" " 1 1"
 done
 

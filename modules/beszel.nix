@@ -45,7 +45,7 @@ in
     amdGpu = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Include amdgpu_top in the agent PATH for AMD GPU metrics.";
+      description = "Grant render/video group access for AMD GPU metrics (amd_sysfs).";
     };
 
     intelGpu = lib.mkOption {
@@ -76,10 +76,15 @@ in
         KEY = cfg.key;
       };
       environmentFile = cfg.tokenFile;
-      extraPath =
-        lib.optionals cfg.amdGpu [ pkgs.amdgpu_top ]
-        ++ lib.optionals cfg.intelGpu [ pkgs.intel-gpu-tools ];
+      extraPath = lib.optionals cfg.intelGpu [ pkgs.intel-gpu-tools ];
     };
+
+    # Beszel's amd_sysfs collector resolves AMD PCI IDs from this FHS path,
+    # which does not exist by default on NixOS.
+    systemd.tmpfiles.rules = [
+      "d /usr/share/libdrm 0755 root root -"
+      "L+ /usr/share/libdrm/amdgpu.ids - - - - ${pkgs.libdrm}/share/libdrm/amdgpu.ids"
+    ];
 
     systemd.services.beszel-agent = {
       unitConfig.ConditionPathExists = cfg.tokenFile;
