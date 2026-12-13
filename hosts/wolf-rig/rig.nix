@@ -21,6 +21,7 @@
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;
+    beszel = false; # needs hubUrl, key and /etc/beszel/token.env
   };
 
   # The transcribe command as a web page, for files from a phone (port 8091).

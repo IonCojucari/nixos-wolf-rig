@@ -27,6 +27,7 @@
 # gitlab = false        # also needs [rig.gitlab] host
 # gitlabRunner = false
 # tcpBbr = false
+# beszel = false        # also needs [rig.beszel] hubUrl, key and /etc/beszel/token.env
 
 # [rig.admin]
 # name = "admin"
@@ -44,6 +45,12 @@
 
 # [rig.mqtt]
 # broker = "192.168.1.10"
+# updateRepo = "owner/nixos-wolf-rig"
+
+# [rig.beszel]
+# hubUrl = "http://192.168.1.50:8090"
+# key = "ssh-ed25519 AAAA... beszel"
+# amdGpu = false
 
 # [rig.wolf]
 # advertiseTailnetRoute = true

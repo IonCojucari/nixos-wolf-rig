@@ -195,6 +195,27 @@ else
   done
 fi
 
+beszel_url=${RIG_BESZEL_URL-}
+beszel_key=${RIG_BESZEL_KEY-}
+beszel_token=${RIG_BESZEL_TOKEN-}
+if [ -z "${RIG_BESZEL_URL+x}" ]; then
+  echo
+  read -rp "Beszel Hub URL (e.g. http://192.168.1.50:8090, Enter to skip): " beszel_url
+fi
+if [ -n "$beszel_url" ]; then
+  if [ -z "${RIG_BESZEL_KEY+x}" ]; then
+    read -rp "Beszel Hub SSH public key: " beszel_key
+  fi
+  if [ -z "${RIG_BESZEL_TOKEN+x}" ]; then
+    read -rsp "Beszel Universal Token (empty to skip): " beszel_token; echo
+  fi
+fi
+if [ -n "$beszel_url" ] && [ -n "$beszel_key" ]; then
+  beszel=true
+else
+  beszel=false
+fi
+
 # --- confirm -----------------------------------------------------------------
 bold "4. Confirm"
 case "$role" in
@@ -210,6 +231,7 @@ else
 fi
 echo "  hostname     $host"
 echo "  login        $([ -n "$ssh_key" ] && echo "SSH key")$([ -n "$ssh_key" ] && [ -n "$admin_pw" ] && echo " + ")$([ -n "$admin_pw" ] && echo "console password")"
+echo "  beszel       $([ "$beszel" = true ] && echo "$beszel_url" || echo "off")"
 if [ "$mining" = true ]; then
   echo "  mining       $([ -n "$wallet" ] && echo "to ${wallet:0:12}..." || echo "off until /etc/xmrig/wallet exists")"
 fi
@@ -247,6 +269,11 @@ else
 fi
 [ -n "$wallet" ] && printf '%s\n' "$wallet" > /mnt/etc/xmrig/wallet
 chmod 600 /mnt/etc/xmrig/token "/mnt/etc/$admin.passwd"
+if [ -n "$beszel_token" ]; then
+  install -d -m 755 /mnt/etc/beszel
+  printf 'TOKEN=%s\n' "$beszel_token" > /mnt/etc/beszel/token.env
+  chmod 600 /mnt/etc/beszel/token.env
+fi
 umask 022
 if [ -n "$ssh_key" ]; then
   # sshd's StrictModes wants root-owned, not group/world-writable.
@@ -299,6 +326,12 @@ cat > "/mnt/etc/nixos/hosts/$host/default.nix" <<EOF
     gitlab = false; # needs rig.gitlab.host
     gitlabRunner = false;
     tcpBbr = false;
+    beszel = $beszel; # needs rig.beszel.hubUrl, rig.beszel.key and /etc/beszel/token.env
+  };
+
+  rig.beszel = lib.mkIf $beszel {
+    hubUrl = lib.mkOverride 40 "$beszel_url";
+    key = lib.mkOverride 40 "$beszel_key";
   };
 
   rig.disk = {

@@ -1,0 +1,36 @@
+# Private settings for a headless mining-only rig (hosts/miner).
+# Copy to /etc/nixos-private/hosts/miner/rig.toml on the target machine.
+
+# [rig.modules]
+# mining = true
+# power = true
+# mqtt = true
+# beszel = true
+
+# [rig.admin]
+# name = "admin"
+# sshKeys = [ "ssh-ed25519 AAAA... you@laptop" ]
+
+# [rig.homeAssistant]
+# sshKeys = [ "ssh-ed25519 AAAA... homeassistant" ]
+
+# [rig.disk]
+# system = "/dev/disk/by-id/ata-CHANGEME"
+
+# [rig.mining.pool]
+# wallet = "YOUR_MONERO_ADDRESS"
+
+# [rig.mining.efficiency]
+# enable = true
+# maxFreqPercent = 36
+
+# [rig.mqtt]
+# broker = "192.168.1.50"
+# updateRepo = "owner/nixos-wolf-rig"
+
+# [rig.beszel]
+# hubUrl = "http://192.168.1.50:8090"
+# key = "ssh-ed25519 AAAA... beszel"
+
+# [rig.quirks]
+# maskGpes = [ "0x69" ]
