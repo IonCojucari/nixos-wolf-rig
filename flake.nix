@@ -69,6 +69,7 @@
         ./modules/gitlab-runner.nix
         ./modules/tcp-bbr.nix
         ./modules/beszel.nix
+        ./modules/media-storage.nix
         ./modules/quirks.nix
         ./modules/admin.nix
         ./modules/modules.nix

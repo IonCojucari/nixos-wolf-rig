@@ -16,6 +16,7 @@
     gitlabRunner = false;
     tcpBbr = false;
     beszel = false; # enabled in private rig.toml with hubUrl, key, /etc/beszel/token.env
+    mediaStorage = false; # NFSv4 /srv/media share for Home Assistant / Jellyfin / *arr
   };
 
   rig.mining = {

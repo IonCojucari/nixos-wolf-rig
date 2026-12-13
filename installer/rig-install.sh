@@ -10,6 +10,7 @@
 #   RIG_HOSTNAME=wolf-node  RIG_ADMIN_PASSWORD=...
 #   RIG_SSH_KEY="ssh-ed25519 ..."  RIG_WALLET=4...  (empty string = skip)
 #   RIG_BESZEL_URL=http://...  RIG_BESZEL_KEY="ssh-ed25519 ..."  RIG_BESZEL_TOKEN=...
+#   RIG_MEDIA_STORAGE=true|false  (optional NFSv4 /srv/media export for Home Assistant / Jellyfin)
 #   RIG_YES=1  (non-interactive: skip optional prompts and the ERASE confirmation)
 #
 # Placeholders filled in by installer/iso.nix:
@@ -217,6 +218,20 @@ else
   beszel=false
 fi
 
+media_storage=${RIG_MEDIA_STORAGE-false}
+if [ -z "${RIG_MEDIA_STORAGE+x}" ] && [ "${RIG_YES:-}" != 1 ] && [ -t 0 ]; then
+  echo
+  read -rp "Enable NFSv4 media storage (/srv/media) for Home Assistant / Jellyfin? [y/N]: " ms_ans
+  case "${ms_ans,,}" in
+    y|yes) media_storage=true ;;
+    *) media_storage=false ;;
+  esac
+fi
+case "$media_storage" in
+  true|false) ;;
+  *) die "RIG_MEDIA_STORAGE must be true or false." ;;
+esac
+
 # --- confirm -----------------------------------------------------------------
 bold "4. Confirm"
 case "$role" in
@@ -233,6 +248,7 @@ fi
 echo "  hostname     $host"
 echo "  login        $([ -n "$ssh_key" ] && echo "SSH key")$([ -n "$ssh_key" ] && [ -n "$admin_pw" ] && echo " + ")$([ -n "$admin_pw" ] && echo "console password")"
 echo "  beszel       $([ "$beszel" = true ] && echo "$beszel_url" || echo "off")"
+echo "  media store  $([ "$media_storage" = true ] && echo "/srv/media (NFSv4)" || echo "off")"
 if [ "$mining" = true ]; then
   echo "  mining       $([ -n "$wallet" ] && echo "to ${wallet:0:12}..." || echo "off until /etc/xmrig/wallet exists")"
 fi
@@ -329,6 +345,7 @@ cat > "/mnt/etc/nixos/hosts/$host/default.nix" <<EOF
     gitlabRunner = false;
     tcpBbr = false;
     beszel = $beszel; # needs rig.beszel.hubUrl, rig.beszel.key and /etc/beszel/token.env
+    mediaStorage = $media_storage; # NFSv4 /srv/media share for Home Assistant / Jellyfin / *arr
   };
 
   rig.beszel = lib.mkIf $beszel {

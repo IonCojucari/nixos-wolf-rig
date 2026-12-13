@@ -6,6 +6,7 @@
 # power = true
 # mqtt = true
 # beszel = true
+# mediaStorage = false
 
 # [rig.admin]
 # name = "admin"
@@ -31,6 +32,9 @@
 # [rig.beszel]
 # hubUrl = "http://192.168.1.50:8090"
 # key = "ssh-ed25519 AAAA... beszel"
+
+# [rig.mediaStorage]
+# allowedClients = [ "192.168.1.50/32" ]
 
 # [rig.quirks]
 # maskGpes = [ "0x69" ]

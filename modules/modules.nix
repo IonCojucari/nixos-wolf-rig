@@ -38,6 +38,7 @@ in
     gitlabRunner = switch "GitLab Runner with the Docker executor (rig.gitlabRunner).";
     tcpBbr = switch "BBR TCP congestion control (rig.tcpBbr).";
     beszel = switch "Beszel system monitoring agent (rig.beszel, needs hubUrl, key and /etc/beszel/token.env).";
+    mediaStorage = switch "NFSv4 media storage server on TCP 2049 for Home Assistant / Jellyfin / *arr (rig.mediaStorage).";
   };
 
   config.rig = {
@@ -52,6 +53,7 @@ in
     gitlabRunner.enable = lib.mkDefault cfg.gitlabRunner;
     tcpBbr.enable = lib.mkDefault cfg.tcpBbr;
     beszel.enable = lib.mkDefault cfg.beszel;
+    mediaStorage.enable = lib.mkDefault cfg.mediaStorage;
 
     # Not a switch of its own: the guard stops the miner while something
     # else needs the CPU, so it is on exactly when there is a miner and

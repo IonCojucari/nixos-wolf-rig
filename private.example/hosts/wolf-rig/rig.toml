@@ -29,6 +29,7 @@
 # gitlabRunner = false
 # tcpBbr = false
 # beszel = false        # also needs [rig.beszel] hubUrl, key and /etc/beszel/token.env
+# mediaStorage = false  # NFSv4 /srv/media share (TCP 2049)
 
 # [rig.admin]
 # name = "admin"

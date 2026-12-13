@@ -22,6 +22,7 @@
     gitlabRunner = false;
     tcpBbr = false;
     beszel = false; # needs hubUrl, key and /etc/beszel/token.env
+    mediaStorage = false; # NFSv4 /srv/media share for Home Assistant / Jellyfin / *arr
   };
 
   # The transcribe command as a web page, for files from a phone (port 8091).
