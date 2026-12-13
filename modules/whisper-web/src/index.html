@@ -75,6 +75,10 @@ button:hover,.btn:hover{border-color:var(--acc)}
   <label><input type="checkbox" id="denoise" checked> Curăță zgomotul de fond înainte</label>
   <small>Ajută la înregistrări cu zgomot sau ecou. Dacă vocea abia se aude, debifează: acolo poate șterge și din vorbire.</small>
 </div>
+<div class="opt">
+  <label><input type="checkbox" id="audioOnly" checked> La video, trimite doar sunetul</label>
+  <small>Sunetul e scos din video chiar pe dispozitivul tău (MP4, MOV, MKV, WebM), fără pierdere de calitate; încărcarea e mult mai mică. Debifează dacă un video dă eroare.</small>
+</div>
 <label class="drop" id="drop">
   <input type="file" id="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.flac,.amr,.3gp,.mp4,.mkv,.webm,.mov" multiple hidden>
   <b>Alege fișiere audio sau video</b>
@@ -94,6 +98,9 @@ lang.onchange = () => { try { localStorage.setItem('lang', lang.value); } catch 
 const denoise = $('#denoise');
 try { if (localStorage.getItem('denoise') === '0') denoise.checked = false; } catch (e) {}
 denoise.onchange = () => { try { localStorage.setItem('denoise', denoise.checked ? '1' : '0'); } catch (e) {} };
+const audioOnly = $('#audioOnly');
+try { if (localStorage.getItem('audioOnly') === '0') audioOnly.checked = false; } catch (e) {}
+audioOnly.onchange = () => { try { localStorage.setItem('audioOnly', audioOnly.checked ? '1' : '0'); } catch (e) {} };
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = b => b >= 1e9 ? (b/1e9).toFixed(2)+' GB' : b >= 1e6 ? (b/1e6).toFixed(1)+' MB' : Math.max(1, Math.round(b/1e3))+' kB';
@@ -101,22 +108,274 @@ const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600),
 const when = t => new Date(t*1000).toLocaleString('ro-RO', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 1800); }
 
+/* ---- audio-only: the sound track of a video, taken out in the browser ----
+   Only the audio is uploaded, copied as it is (no re-encoding, nothing lost):
+   AAC from MP4/MOV becomes an .aac stream, MP3 an .mp3, and MKV/WebM a
+   Matroska file with only the audio track. The file is read in pieces, so a
+   multi-GB video never sits in memory. null means nothing to gain (no video
+   track) or a layout not handled here; the whole file is sent then. */
+async function bytesAt(f, a, b) { return new Uint8Array(await f.slice(a, b).arrayBuffer()); }
+const fourcc = (d, i) => String.fromCharCode(d[i], d[i+1], d[i+2], d[i+3]);
+const u32 = (d, i) => (d[i] << 24 | d[i+1] << 16 | d[i+2] << 8 | d[i+3]) >>> 0;
+const u64 = (d, i) => u32(d, i) * 2**32 + u32(d, i+4);
+const stem = n => n.replace(/\.[^.\/\\]{1,8}$/, '');
+
+async function extractAudio(f, onp, alive) {
+  const h = await bytesAt(f, 0, 12);
+  if (h.length < 12) return null;
+  if (['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(fourcc(h, 4))) return mp4Audio(f, onp, alive);
+  if (u32(h, 0) === 0x1A45DFA3) return mkvAudio(f, onp, alive);
+  return null;
+}
+
+// Boxes of an MP4 inside d[a..b): [{type, start (payload), end}].
+function boxes(d, a, b) {
+  const out = [];
+  while (a + 8 <= b) {
+    let n = u32(d, a), h = 8;
+    if (n === 1) { n = u64(d, a + 8); h = 16; } else if (n === 0) n = b - a;
+    if (n < h || a + n > b) break;
+    out.push({type: fourcc(d, a + 4), start: a + h, end: a + n});
+    a += n;
+  }
+  return out;
+}
+const child = (d, box, type) => box && boxes(d, box.start, box.end).find(x => x.type === type);
+
+async function mp4Audio(f, onp, alive) {
+  // The moov box, at the start or at the end of the file.
+  let pos = 0, moov = null;
+  while (pos + 8 <= f.size) {
+    const h = await bytesAt(f, pos, pos + 16);
+    let n = u32(h, 0), hl = 8;
+    if (n === 1) { n = u64(h, 8); hl = 16; } else if (n === 0) n = f.size - pos;
+    if (n < hl) return null;
+    if (fourcc(h, 4) === 'moov') { if (n > 256e6) return null; moov = await bytesAt(f, pos, pos + n); break; }
+    pos += n;
+  }
+  if (!moov) return null;
+  let video = false, audio = null;
+  for (const trak of boxes(moov, 8, moov.length).filter(x => x.type === 'trak')) {
+    const mdia = child(moov, trak, 'mdia'), hdlr = child(moov, mdia, 'hdlr');
+    if (!hdlr) continue;
+    const kind = fourcc(moov, hdlr.start + 8);
+    if (kind === 'vide') video = true;
+    if (kind === 'soun' && !audio) audio = mdia;
+  }
+  if (!video || !audio) return null;
+  const stbl = child(moov, child(moov, audio, 'minf'), 'stbl');
+  const get = t => child(moov, stbl, t);
+  const stsd = get('stsd'), stsz = get('stsz'), stsc = get('stsc'), stco = get('stco') || get('co64');
+  if (!stsd || !stsz || !stsc || !stco) return null;
+
+  // Codec: AAC (written as ADTS) or MP3 (its frames as they are).
+  const entry = boxes(moov, stsd.start + 8, stsd.end)[0];
+  if (!entry || entry.type !== 'mp4a' && entry.type !== '.mp3') return null;
+  let adts = null, mp3 = entry.type === '.mp3';
+  if (!mp3) {
+    // esds is in the sample entry, or in a `wave` box inside it (QuickTime).
+    let e = -1;
+    for (let i = entry.start + 4; i + 4 <= entry.end; i++) if (fourcc(moov, i) === 'esds') { e = i + 4; break; }
+    if (e < 0) return null;
+    const esEnd = Math.min(entry.end, e - 8 + u32(moov, e - 8));
+    let i = e + 4, oti = 0, asc = null;
+    const desc = () => { const tag = moov[i++]; let len = 0, k = 0, c; do { c = moov[i++]; len = len << 7 | c & 0x7f; } while (c & 0x80 && ++k < 4); return [tag, len]; };
+    while (i < esEnd) {
+      const [tag, len] = desc();
+      if (tag === 3) { const fl = moov[i + 2]; i += 3; if (fl & 0x80) i += 2; if (fl & 0x40) i += 1 + moov[i]; if (fl & 0x20) i += 2; }
+      else if (tag === 4) { oti = moov[i]; i += 13; }
+      else if (tag === 5) { asc = moov.subarray(i, i + len); break; }
+      else i += len;
+    }
+    if (oti === 0x6B || oti === 0x69) mp3 = true;
+    else {
+      if (!asc || asc.length < 2) return null;
+      let bit = 0;
+      const rd = n => { let v = 0; while (n--) { v = v << 1 | asc[bit >> 3] >> (7 - (bit & 7)) & 1; bit++; } return v; };
+      let aot = rd(5); if (aot === 31) aot = 32 + rd(6);
+      const sfi = rd(4); if (sfi === 15) return null;
+      const ch = rd(4);
+      if (aot === 5 || aot === 29) { if (rd(4) === 15) rd(24); aot = rd(5); }  // HE-AAC: the core's type
+      if (aot < 1 || aot > 4 || ch < 1 || ch > 7) return null;
+      adts = [0xFF, 0xF1, (aot - 1) << 6 | sfi << 2 | ch >> 2, (ch & 3) << 6, 0, 0, 0xFC];
+    }
+  }
+
+  // Where each sample is: sizes (stsz), chunks (stco/co64), samples per chunk (stsc).
+  const fixed = u32(moov, stsz.start + 4), count = u32(moov, stsz.start + 8);
+  if (!count) return null;  // fragmented MP4: the samples are not listed here
+  const sizeOf = k => fixed || u32(moov, stsz.start + 12 + 4 * k);
+  const wide = fourcc(moov, stco.start - 4) === 'co64';
+  const nch = u32(moov, stco.start + 4);
+  const chunkAt = c => wide ? u64(moov, stco.start + 8 + 8 * c) : u32(moov, stco.start + 8 + 4 * c);
+  const nsc = u32(moov, stsc.start + 4);
+  const sc = k => [u32(moov, stsc.start + 8 + 12 * k) - 1, u32(moov, stsc.start + 12 + 12 * k)];
+  const chunks = [];  // [offset, first sample, samples, bytes], in playing order
+  let s = 0;
+  for (let k = 0; k < nsc && s < count; k++) {
+    const [first, per] = sc(k), last = k + 1 < nsc ? sc(k + 1)[0] : nch;
+    for (let c = first; c < last && s < count; c++) {
+      const n = Math.min(per, count - s);
+      let bytes = 0; for (let j = 0; j < n; j++) bytes += sizeOf(s + j);
+      chunks.push([chunkAt(c), s, n, bytes]); s += n;
+    }
+  }
+  if (s < count) return null;
+
+  // Neighbouring chunks are read together (up to 8 MB, over gaps under 256 kB).
+  const parts = [], total = chunks.reduce((t, c) => t + c[3], 0);
+  let done = 0;
+  for (let i = 0; i < chunks.length;) {
+    const a = chunks[i][0];
+    let j = i + 1, b = a + chunks[i][3];
+    while (j < chunks.length && chunks[j][0] >= b && chunks[j][0] - b < 262144 && chunks[j][0] + chunks[j][3] - a < 8388608) { b = chunks[j][0] + chunks[j][3]; j++; }
+    if (!alive()) throw new Error('anulat');
+    const d = await bytesAt(f, a, b);
+    let len = 0; for (let k = i; k < j; k++) len += chunks[k][3] + (adts ? 7 * chunks[k][2] : 0);
+    const o = new Uint8Array(len); let w = 0;
+    for (let k = i; k < j; k++) {
+      let r = chunks[k][0] - a;
+      for (let q = 0; q < chunks[k][2]; q++) {
+        const n = sizeOf(chunks[k][1] + q);
+        if (r + n > d.length) return null;
+        if (adts) {
+          const fl = n + 7; if (fl > 8191) return null;
+          o.set(adts, w); o[w+3] |= fl >> 11; o[w+4] = fl >> 3 & 0xff; o[w+5] = (fl & 7) << 5 | 0x1f; w += 7;
+        }
+        o.set(d.subarray(r, r + n), w); w += n; r += n;
+      }
+      done += chunks[k][3];
+    }
+    parts.push(o); onp(done / total);
+    i = j;
+  }
+  return {blob: new Blob(parts, {type: mp3 ? 'audio/mpeg' : 'audio/aac'}), name: stem(f.name) + (mp3 ? '.mp3' : '.aac')};
+}
+
+// Matroska / WebM: the header, Info, the audio TrackEntry, and of each
+// Cluster its Timecode and the audio blocks, all copied byte for byte.
+async function mkvAudio(f, onp, alive) {
+  let buf = new Uint8Array(0), at = 0;
+  async function need(p, n) {
+    if (p >= at && p + n <= at + buf.length) return;
+    if (!alive()) throw new Error('anulat');
+    at = p; buf = await bytesAt(f, p, Math.min(f.size, p + Math.max(4 << 20, n)));
+  }
+  const vlen = x => { for (let k = 0; k < 8; k++) if (x & 0x80 >> k) return k + 1; return 0; };
+  // Element header at p: {id, size (-1 = unknown), data (where the payload starts)}.
+  async function el(p) {
+    if (p >= f.size) return null;
+    await need(p, 12);
+    const b = i => buf[p - at + i];
+    const il = vlen(b(0)); if (!il || il > 4) return null;
+    let id = 0; for (let k = 0; k < il; k++) id = id * 256 + b(k);
+    const sl = vlen(b(il)); if (!sl) return null;
+    let size = b(il) & 0xff >> sl, ones = size === 0xff >> sl;
+    for (let k = 1; k < sl; k++) { size = size * 256 + b(il + k); ones = ones && b(il + k) === 0xff; }
+    return {id, size: ones ? -1 : size, data: p + il + sl};
+  }
+  async function raw(a, b) { await need(a, b - a); return buf.slice(a - at, b - at); }
+  async function uint(e) { return (await raw(e.data, e.data + e.size)).reduce((x, y) => x * 256 + y, 0); }
+  const size8 = n => { const o = new Uint8Array(8); o[0] = 1; for (let k = 7; k > 0; k--) { o[k] = n % 256; n = Math.floor(n / 256); } return o; };
+  const idb = id => { const o = []; while (id > 0) { o.unshift(id % 256); id = Math.floor(id / 256); } return Uint8Array.from(o); };
+  const SEGMENT = 0x18538067, CLUSTER = 0x1F43B675, TRACKS = 0x1654AE6B, INFO = 0x1549A966;
+  const LEVEL1 = new Set([0x114D9B74, INFO, TRACKS, CLUSTER, 0x1C53BB6B, 0x1941A469, 0x1043A770, 0x1254C367]);
+
+  const ebml = await el(0); if (!ebml || ebml.size < 0) return null;
+  const header = await raw(0, ebml.data + ebml.size);
+  const webm = new TextDecoder().decode(header).includes('webm');
+  const seg = await el(ebml.data + ebml.size); if (!seg || seg.id !== SEGMENT) return null;
+  const segEnd = seg.size < 0 ? f.size : Math.min(f.size, seg.data + seg.size);
+  // The new Segment has an unknown size: it ends with the file.
+  const out = [header, idb(SEGMENT), Uint8Array.of(1, 255, 255, 255, 255, 255, 255, 255)];
+  let track = 0, video = false, kept = 0, p = seg.data;
+  while (p < segEnd) {
+    const e = await el(p); if (!e) break;
+    if (e.id === INFO && e.size >= 0) out.push(await raw(p, e.data + e.size));
+    else if (e.id === TRACKS && e.size >= 0) {
+      for (let q = e.data; q < e.data + e.size;) {
+        const t = await el(q); if (!t || t.size < 0) break;
+        if (t.id === 0xAE) {  // TrackEntry: TrackNumber 0xD7, TrackType 0x83 (1 video, 2 audio)
+          let num = 0, type = 0;
+          for (let r = t.data; r < t.data + t.size;) {
+            const c = await el(r); if (!c || c.size < 0) break;
+            if (c.id === 0xD7) num = await uint(c); else if (c.id === 0x83) type = await uint(c);
+            r = c.data + c.size;
+          }
+          if (type === 1) video = true;
+          if (type === 2 && !track) { track = num; const te = await raw(q, t.data + t.size); out.push(idb(TRACKS), size8(te.length), te); }
+        }
+        q = t.data + t.size;
+      }
+      if (!video || !track) return null;
+    } else if (e.id === CLUSTER) {
+      if (!track) return null;
+      const end = e.size < 0 ? segEnd : Math.min(segEnd, e.data + e.size);
+      const keep = []; let q = e.data, has = false;
+      while (q < end) {
+        const c = await el(q); if (!c) { q = end; break; }
+        if (e.size < 0 && LEVEL1.has(c.id)) break;  // a Cluster of unknown size ends at the next top element
+        if (c.size < 0) return null;
+        const cEnd = c.data + c.size;
+        if (c.id === 0xE7) keep.push(await raw(q, cEnd));  // Timecode
+        else if (c.id === 0xA3 || c.id === 0xA0) {  // SimpleBlock, BlockGroup
+          let bd = c.data;
+          if (c.id === 0xA0) {
+            bd = -1;
+            for (let r = c.data; r < cEnd;) { const g = await el(r); if (!g || g.size < 0) break; if (g.id === 0xA1) { bd = g.data; break; } r = g.data + g.size; }
+          }
+          if (bd >= 0) {
+            await need(bd, 8);
+            const x = buf[bd - at], k = vlen(x);
+            let n = x & 0xff >> k; for (let m = 1; m < k; m++) n = n * 256 + buf[bd - at + m];
+            if (n === track) { keep.push(await raw(q, cEnd)); has = true; }
+          }
+        }
+        q = cEnd;
+      }
+      if (has) {
+        const len = keep.reduce((t, x) => t + x.length, 0);
+        out.push(idb(CLUSTER), size8(len), ...keep); kept += len;
+      }
+      onp(Math.min(1, q / segEnd));
+      p = q; continue;
+    }
+    if (e.size < 0) break;
+    p = e.data + e.size;
+  }
+  if (!kept) return null;
+  return {blob: new Blob(out, {type: webm ? 'audio/webm' : 'audio/x-matroska'}), name: stem(f.name) + (webm ? '.webm' : '.mka')};
+}
+/* ---- end audio-only ---- */
+
 /* ---- uploads (one at a time, in order) ---- */
 const ups = new Map(), waiting = [];
 let current = null;
 function addFiles(list) {
   for (const f of list) {
-    const u = {id: Math.random().toString(36).slice(2), file: f, lang: lang.value, denoise: denoise.checked, sent: 0, state: 'wait'};
+    const u = {id: Math.random().toString(36).slice(2), file: f, body: f, name: f.name, lang: lang.value, denoise: denoise.checked, audioOnly: audioOnly.checked, sent: 0, state: 'wait'};
     ups.set(u.id, u); waiting.push(u);
   }
   drawUploads(); nextUpload();
 }
-function nextUpload() {
+async function nextUpload() {
   if (current || !waiting.length) return;
   const u = current = waiting.shift();
+  if (u.audioOnly) {
+    u.state = 'extract'; u.done = 0; drawUploads();
+    let last = 0;
+    try {
+      const r = await extractAudio(u.file, p => { u.done = p; const t = Date.now(); if (t - last > 250) { last = t; drawUploads(); } }, () => !u.cancel);
+      if (r) { u.body = r.blob; u.name = r.name; }
+    } catch (e) {
+      if (u.cancel) { ups.delete(u.id); done(); return; }
+      console.warn('audio-only', e);  // the whole file goes, as before
+    }
+    if (u.cancel) { ups.delete(u.id); done(); return; }
+  }
   u.state = 'up';
   const x = u.xhr = new XMLHttpRequest();
-  x.open('POST', 'api/upload?name=' + encodeURIComponent(u.file.name) + '&lang=' + u.lang + '&denoise=' + u.denoise);
+  x.open('POST', 'api/upload?name=' + encodeURIComponent(u.name) + '&lang=' + u.lang + '&denoise=' + u.denoise);
   x.upload.onprogress = e => { u.sent = e.loaded; drawUploads(); };
   x.onload = () => {
     if (x.status === 200) { ups.delete(u.id); refresh(); }
@@ -125,20 +384,22 @@ function nextUpload() {
   };
   x.onerror = () => { u.state = 'err'; u.msg = 'Conexiunea s-a întrerupt.'; done(); };
   x.onabort = () => { ups.delete(u.id); done(); };
-  x.send(u.file);
+  x.send(u.body);
   drawUploads();
 }
 function done() { current = null; drawUploads(); nextUpload(); }
 function drawUploads() {
   $('#uploads').innerHTML = [...ups.values()].map(u => {
-    const pct = u.file.size ? Math.round(100*u.sent/u.file.size) : 0;
+    const ex = u.state === 'extract';
+    const pct = ex ? Math.round(100*u.done) : u.body.size ? Math.round(100*u.sent/u.body.size) : 0;
     const sp = u.state === 'err' ? '' : SPIN;
     const finishing = u.state === 'up' && pct >= 100;
-    const badge = u.state === 'up' ? (finishing ? 'Se salvează…' : `Se încarcă ${pct}%`) : u.state === 'wait' ? 'Așteaptă' : 'Eroare la încărcare';
+    const badge = ex ? `Extrag sunetul ${pct}%` : u.state === 'up' ? (finishing ? 'Se salvează…' : `Se încarcă ${pct}%`) : u.state === 'wait' ? 'Așteaptă' : 'Eroare la încărcare';
+    const only = u.body !== u.file ? ` · doar sunetul (${size(u.body.size)} din ${size(u.file.size)})` : '';
     return `<div class="card"><div class="top"><div><div class="name">${esc(u.file.name)}</div>
-      <div class="meta">${u.state === 'up' ? size(u.sent)+' din ' : ''}${size(u.file.size)} · ${LANG[u.lang]}${u.denoise ? ' · curățare zgomot' : ''}</div></div>
-      <span class="badge ${u.state}">${sp}${badge}</span></div>
-      ${u.state === 'up' ? `<div class="bar${finishing || !u.sent ? ' busy' : ''}"><i style="width:${pct}%"></i></div>` : ''}
+      <div class="meta">${u.state === 'up' ? size(u.sent)+' din '+size(u.body.size) : size(u.file.size)}${only} · ${LANG[u.lang]}${u.denoise ? ' · curățare zgomot' : ''}</div></div>
+      <span class="badge ${ex ? 'up' : u.state}">${sp}${badge}</span></div>
+      ${u.state === 'up' || ex ? `<div class="bar${finishing || (!ex && !u.sent) ? ' busy' : ''}"><i style="width:${pct}%"></i></div>` : ''}
       ${u.msg ? `<div class="log">${esc(u.msg)}</div>` : ''}
       <div class="acts"><button class="del" data-act="drop" data-id="${u.id}">${u.state === 'err' ? 'Închide' : 'Anulează'}</button></div></div>`;
   }).join('');
@@ -249,6 +510,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.act === 'drop') {
     const u = ups.get(id); if (!u) return;
     if (u.state === 'up') u.xhr.abort();
+    else if (u.state === 'extract') u.cancel = true;
     else { const i = waiting.indexOf(u); if (i >= 0) waiting.splice(i, 1); ups.delete(id); drawUploads(); }
   } else if (b.dataset.act === 'copy') copy(id);
   else if (b.dataset.act === 'redo') {

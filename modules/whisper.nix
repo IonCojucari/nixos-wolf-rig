@@ -200,6 +200,12 @@ in
         default = 7;
         description = "Finished transcriptions are deleted after this many days; 0 keeps them.";
       };
+
+      maxUploadMb = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 4096;
+        description = "Maximum accepted upload size in MiB for the transcription web page.";
+      };
     };
   };
 
@@ -230,6 +236,7 @@ in
           LISTEN = "[::]:${toString cfg.web.port}";
           TRANSCRIBE = lib.getExe transcribe;
           KEEP_DAYS = toString cfg.web.keepDays;
+          MAX_UPLOAD_MB = toString cfg.web.maxUploadMb;
           # Mesa keeps its Vulkan shader cache here.
           HOME = "/var/lib/whisper-web";
           XDG_CACHE_HOME = "/var/lib/whisper-web/cache";
@@ -240,10 +247,31 @@ in
           StateDirectory = "whisper-web";
           # The GPU: /dev/dri/renderD* belongs to `render`.
           SupplementaryGroups = [ "render" "video" ];
+          CapabilityBoundingSet = "";
+          DevicePolicy = "closed";
+          DeviceAllow = [ "char-drm rw" ];
+          LockPersonality = true;
           Restart = "on-failure";
           PrivateTmp = true;
+          PrivateUsers = true;
+          ProtectClock = true;
+          ProtectControlGroups = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectKernelTunables = true;
+          ProtectProc = "invisible";
+          ProcSubset = "all";
           ProtectSystem = "strict";
           ProtectHome = true;
+          RemoveIPC = true;
+          RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = [ "@system-service" "@resources" "~@privileged" ];
+          UMask = "0077";
           NoNewPrivileges = true;
           # Whisper is the GPU's background work; a game stream comes first.
           Nice = 10;

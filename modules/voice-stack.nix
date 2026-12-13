@@ -20,14 +20,24 @@
 # too, and this server sleeps between requests, so it would keep the miner
 # stopped for good.
 #
-# Ollama (port 11434, the language model): models in rig.voice.llmModels stay
-# loaded OLLAMA_KEEP_ALIVE after the last request, then free the VRAM for
-# games. The telephone system sends {"think": false, "format": <JSON schema>};
+# Ollama (port 11434, the language model): gemma4-cabinet is loaded at boot
+# and never unloaded (OLLAMA_KEEP_ALIVE = -1): reloading it takes ~24 s,
+# which a caller hears as silence. It holds 15 of the card's 16 GB.
+# The telephone system sends {"think": false, "format": <JSON schema>};
 # the voice assistant of Home Assistant reaches the same model through
 # Dentalpin's Copilot (rig.voice.llmDerivedModels).
 #
 # API:  curl -F file=@answer.wav -F response_format=json http://<rig>:8092/v1/audio/transcriptions
 # Any format ffmpeg reads is accepted (--convert); the reply is {"text": ...}.
+#
+# Parakeet (port 8094): NVIDIA's Parakeet TDT 0.6B v3 on the CPU, same request
+# as whisper-server's. On 122 test answers through a phone line (synthetic
+# voices, Google FLEURS speakers, a real call) it made half the word errors
+# of large-v3-turbo (6.4 % against 12.8 %; 2.7 % against 8.1 % on the real
+# call) in 0.3 s instead of 0.8 s. Whisper still writes names better
+# (12/15 against 7/15), so the telephone system asks it for names and e-mail
+# addresses and Parakeet for everything else (cabinet-dentaire tests/stt).
+#   curl -F file=@answer.wav http://<rig>:8094/v1/audio/transcriptions
 #
 # Call signal (port 8093): the telephone system says when a call starts and
 # ends, so the miner is stopped for the whole call (rig.gamingGuard) instead
@@ -52,27 +62,76 @@ let
     sha256 = "11v9zgvwkihs750kmdiswd49q7bwvwfm081sk213mdgfhnvnk8ia";
   };
 
+  # Parakeet TDT 0.6B v3, ONNX export of istupakov (full precision: the int8
+  # one of sherpa-onnx made three times the errors). onnxruntime refuses
+  # weights behind a symlink leaving the model's directory, hence the copy.
+  parakeetRev = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
+  parakeetFile = name: sha256: pkgs.fetchurl {
+    url = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/${parakeetRev}/${name}";
+    inherit sha256;
+    name = "parakeet-${name}";
+  };
+  parakeetModel = pkgs.runCommand "parakeet-tdt-0.6b-v3-onnx" { } ''
+    mkdir $out
+    cp ${parakeetFile "config.json" "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"} $out/config.json
+    cp ${parakeetFile "vocab.txt" "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"} $out/vocab.txt
+    cp ${parakeetFile "encoder-model.onnx" "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1"} $out/encoder-model.onnx
+    cp ${parakeetFile "encoder-model.onnx.data" "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"} $out/encoder-model.onnx.data
+    cp ${parakeetFile "decoder_joint-model.onnx" "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"} $out/decoder_joint-model.onnx
+  '';
+  parakeetPython = pkgs.python3.withPackages (ps: [
+    ps.onnx-asr
+    ps.onnxruntime
+    ps.numpy
+    ps.soundfile
+    ps.starlette
+    ps.uvicorn
+    ps.python-multipart
+  ]);
+
   cfg = config.rig.voice;
   flagDir = config.rig.gamingGuard.busyFlagDir;
 
   # One connection = one request line, answered and closed (socket-activated,
-  # Accept=yes). Nothing but a file name in flagDir comes out of the request.
+  # Accept=yes). Nothing but a validated flag name in flagDir comes out.
   callSignal = pkgs.writeShellScript "voice-call-signal" ''
-    set -u
+    set -efu
     PATH=${lib.makeBinPath [ pkgs.coreutils ]}
     reply() { printf 'HTTP/1.0 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$1"; exit 0; }
-    IFS= read -r -t 5 line || exit 0
-    # Read the headers too, so closing does not reset an unread connection.
-    while IFS= read -r -t 2 h && [ -n "''${h%$'\r'}" ]; do :; done
-    set -- $line
-    path=''${2:-}
-    id=$(printf '%s' "''${path#/*/}" | tr -cd 'A-Za-z0-9._-' | cut -c1-64)
-    [ -n "$id" ] || reply "400 Bad Request"
-    case "$path" in
-      /debut/*) touch ${flagDir}/"appel-$id" ;;
-      /fin/*) rm -f ${flagDir}/"appel-$id" ;;
-      *) reply "404 Not Found" ;;
+    IFS=' ' read -r -t 5 method path _ || exit 0
+    # Drain up to 32 header lines so closing does not reset an unread connection.
+    hdrs=0
+    while IFS= read -r -t 2 h && [ -n "''${h%$'\r'}" ]; do
+      hdrs=$((hdrs + 1))
+      [ "$hdrs" -le 32 ] || reply "431 Request Header Fields Too Large"
+    done
+    if [ "$method" = "GET" ] && [ "$path" = "/health" ]; then
+      printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'
+      exit 0
+    fi
+    case "$method" in
+      GET|POST) ;;
+      *) reply "405 Method Not Allowed" ;;
     esac
+    if [[ "$path" =~ ^/(debut|fin)/([A-Za-z0-9._-]{1,64})$ ]]; then
+      action="''${BASH_REMATCH[1]}"
+      id="''${BASH_REMATCH[2]}"
+    else
+      reply "400 Bad Request"
+    fi
+    case "$id" in
+      .|..) reply "400 Bad Request" ;;
+    esac
+    flag="${flagDir}/appel-$id"
+    if [ "$action" = "debut" ]; then
+      if [ ! -e "$flag" ]; then
+        active=$(ls -1A ${flagDir} | wc -l)
+        [ "$active" -lt 64 ] || reply "429 Too Many Requests"
+      fi
+      touch "$flag"
+    else
+      rm -f "$flag"
+    fi
     reply "204 No Content"
   '';
 in
@@ -88,6 +147,12 @@ in
       type = lib.types.port;
       default = 8092;
       description = "Port of whisper-server.";
+    };
+
+    parakeetPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8094;
+      description = "Port of the Parakeet speech-to-text server (CPU).";
     };
 
     signalPort = lib.mkOption {
@@ -109,6 +174,80 @@ in
       type = lib.types.port;
       default = 11434;
       description = "Port of Ollama.";
+    };
+
+    tts = {
+      enable = lib.mkEnableOption ''
+        Kyutai TTS 1.6B (official moshi, PyTorch ROCm) behind OpenAI's text-to-speech
+        API (POST /v1/audio/speech, 16-bit PCM 24 kHz streamed as it is generated):
+        the telephone agent's voice. About 4.4 GB of VRAM, first audio in 0.4-0.5 s
+      '';
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 10210;
+        description = "Port of the text-to-speech server.";
+      };
+      venv = lib.mkOption {
+        type = lib.types.str;
+        default = "/home/ion/kyutai-officiel/.venv";
+        description = ''
+          Python virtualenv with torch (ROCm build) and moshi, made with uv outside Nix
+          (nixpkgs has no ROCm torch for gfx1201): `uv venv --python 3.12` then
+          `uv pip install moshi aiohttp` and torch from download.pytorch.org/whl/rocm6.4.
+        '';
+      };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "ion";
+        description = "User owning the virtualenv and the Hugging Face cache (weights are read offline).";
+      };
+      voice = lib.mkOption {
+        type = lib.types.str;
+        default = "cml-tts/fr/2154_2576_000020-0003_enhanced.wav";
+        description = "Voice from kyutai/tts-voices.";
+      };
+    };
+
+    pocket = {
+      enable = lib.mkEnableOption ''
+        Pocket TTS (Kyutai, on the CPU) behind OpenAI's text-to-speech API (POST /v1/audio/speech,
+        16-bit PCM 24 kHz streamed): the telephone agent's voice, leaving the GPU to the language
+        model. Digits are spelled out, then ffmpeg slows the voice down and makes it louder
+      '';
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 10211;
+        description = "Port of the text-to-speech server.";
+      };
+      dir = lib.mkOption {
+        type = lib.types.str;
+        default = "/home/ion/pocket-tts";
+        description = ''
+          Directory with the uv virtualenv (.venv: pocket-tts, torch CPU, num2words, fastapi 0.165.1,
+          opentelemetry-api 1.44.0) and the weights (poids/: model.safetensors, tokenizer.json,
+          french_24l.yaml pointing at them, voices).
+        '';
+      };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "ion";
+        description = "User owning the virtualenv and the weights.";
+      };
+      voice = lib.mkOption {
+        type = lib.types.str;
+        default = "poids/estelle.safetensors";
+        description = "Voice embedding, relative to dir (estelle: the native French voice).";
+      };
+      speed = lib.mkOption {
+        type = lib.types.str;
+        default = "0.92";
+        description = "Speaking speed (ffmpeg atempo, same pitch); 1 = original.";
+      };
+      gainDb = lib.mkOption {
+        type = lib.types.str;
+        default = "6";
+        description = "Volume boost in dB (with a limiter, no clipping).";
+      };
     };
 
     llmModels = lib.mkOption {
@@ -192,6 +331,66 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    systemd.services.kyutai-tts = lib.mkIf cfg.tts.enable {
+      description = "Kyutai TTS 1.6B text-to-speech server (OpenAI API, ROCm)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      # Triton (torch.compile in moshi) builds small C helpers at startup.
+      path = [ pkgs.stdenv.cc ];
+      environment = {
+        HOME = "/home/${cfg.tts.user}";
+        HF_HUB_OFFLINE = "1";
+        PYTHONUNBUFFERED = "1";
+      };
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs [
+          "${cfg.tts.venv}/bin/python"
+          ./kyutai-tts-server.py
+          "--port" (toString cfg.tts.port)
+          "--voix" cfg.tts.voice
+        ];
+        User = cfg.tts.user;
+        SupplementaryGroups = [ "render" "video" ];
+        Restart = "on-failure";
+        RestartSec = 10;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        NoNewPrivileges = true;
+      };
+    };
+
+    systemd.services.pocket-tts = lib.mkIf cfg.pocket.enable {
+      description = "Pocket TTS text-to-speech server (OpenAI API, CPU)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      path = [ pkgs.ffmpeg ];
+      environment = {
+        HOME = "/home/${cfg.pocket.user}";
+        HF_HUB_OFFLINE = "1";
+        PYTHONUNBUFFERED = "1";
+        POCKET_VITESSE = cfg.pocket.speed;
+        POCKET_GAIN_DB = cfg.pocket.gainDb;
+      };
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs [
+          "${cfg.pocket.dir}/.venv/bin/python"
+          ./pocket-tts-server.py
+          "serve" "--host" "0.0.0.0" "--port" (toString cfg.pocket.port)
+          "--config" "${cfg.pocket.dir}/poids/french_24l.yaml"
+          "--default-voice" "${cfg.pocket.dir}/${cfg.pocket.voice}"
+        ];
+        WorkingDirectory = cfg.pocket.dir;
+        User = cfg.pocket.user;
+        # During a call the miner is stopped; keep the voice ahead of anything else on the CPU.
+        Nice = -5;
+        Restart = "on-failure";
+        RestartSec = 10;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        NoNewPrivileges = true;
+      };
+    };
+
     systemd.services.whisper-server = {
       description = "whisper.cpp speech-to-text server (Vulkan)";
       wantedBy = [ "multi-user.target" ];
@@ -227,11 +426,76 @@ in
         SupplementaryGroups = [ "render" "video" ];
         Restart = "on-failure";
         RestartSec = 5;
+        CapabilityBoundingSet = "";
+        DevicePolicy = "closed";
+        DeviceAllow = [ "char-drm rw" ];
+        LockPersonality = true;
         PrivateTmp = true;
+        PrivateUsers = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectProc = "invisible";
+        ProcSubset = "all";
         ProtectSystem = "strict";
         ProtectHome = true;
+        RemoveIPC = true;
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "@resources" "~@privileged" ];
+        UMask = "0077";
         NoNewPrivileges = true;
         # A game stream comes first on this GPU.
+        Nice = 10;
+      };
+    };
+
+    systemd.services.parakeet-server = {
+      description = "Parakeet TDT 0.6B v3 speech-to-text server (CPU)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe parakeetPython)
+          ./parakeet-server.py
+          parakeetModel
+          (toString cfg.parakeetPort)
+          cfg.inferencePath
+        ];
+        DynamicUser = true;
+        CapabilityBoundingSet = "";
+        LockPersonality = true;
+        Restart = "on-failure";
+        RestartSec = 5;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        PrivateUsers = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectProc = "invisible";
+        ProcSubset = "all";
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        RemoveIPC = true;
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "@resources" "~@privileged" ];
+        UMask = "0077";
+        NoNewPrivileges = true;
+        # The miner is stopped during a call (call signal below); a game stream comes first.
         Nice = 10;
       };
     };
@@ -244,8 +508,8 @@ in
       port = cfg.llmPort;
       loadModels = cfg.llmModels;
       environmentVariables = {
-        # Kept in VRAM between calls of a busy morning, freed for games after.
-        OLLAMA_KEEP_ALIVE = "30m";
+        # Never unloaded: a cold model makes the first caller wait ~24 s.
+        OLLAMA_KEEP_ALIVE = "-1";
         OLLAMA_MAX_LOADED_MODELS = "1";
         OLLAMA_CONTEXT_LENGTH = "4096";
       };
@@ -262,6 +526,27 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        TimeoutStartSec = "15min";
+        CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectSystem = "strict";
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
       };
       script =
         let
@@ -285,6 +570,8 @@ in
         ''
           until curl -sf ${api}/version >/dev/null; do sleep 2; done
           ${lib.concatStrings (lib.mapAttrsToList one cfg.llmDerivedModels)}
+          # Load them into VRAM now rather than at the first call.
+          ${lib.concatMapStrings (m: "curl -sf ${api}/generate -d '{\"model\": \"${m}\"}' >/dev/null\n") (lib.attrNames cfg.llmDerivedModels)}
         '';
     };
 
@@ -297,30 +584,57 @@ in
         MaxConnections = 16;
       };
     };
+    users.users.voice-signal = {
+      isSystemUser = true;
+      group = "voice-signal";
+      description = "Call signal listener for gaming guard";
+    };
+    users.groups.voice-signal = { };
+
     systemd.services."voice-call-signal@" = {
       description = "Phone call start/end signal";
       serviceConfig = {
         ExecStart = callSignal;
+        User = "voice-signal";
+        Group = "voice-signal";
         StandardInput = "socket";
         StandardOutput = "socket";
         StandardError = "journal";
         RuntimeMaxSec = 10;
-        # Root only for the flag directory (root-owned); nothing else.
         CapabilityBoundingSet = "";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        PrivateDevices = true;
         PrivateNetwork = true;
         PrivateTmp = true;
-        ProtectSystem = "strict";
+        ProtectClock = true;
+        ProtectControlGroups = true;
         ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectProc = "invisible";
+        ProcSubset = "pid";
+        ProtectSystem = "strict";
         ReadWritePaths = [ flagDir ];
+        RestrictAddressFamilies = "none";
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
+        UMask = "0022";
         NoNewPrivileges = true;
       };
     };
-    systemd.tmpfiles.rules = [ "d ${flagDir} 0755 root root -" ];
+    systemd.tmpfiles.rules = [ "d ${flagDir} 0755 voice-signal voice-signal -" ];
 
-    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.signalPort cfg.llmPort ];
+    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ cfg.port cfg.parakeetPort cfg.signalPort cfg.llmPort ]
+      ++ lib.optional cfg.tts.enable cfg.tts.port ++ lib.optional cfg.pocket.enable cfg.pocket.port;
     networking.firewall.extraInputRules =
       lib.optionalString (cfg.allowedSources != [ ]) ''
-        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${toString cfg.port}, ${toString cfg.signalPort}, ${toString cfg.llmPort} } accept
+        ip saddr { ${lib.concatStringsSep ", " cfg.allowedSources} } tcp dport { ${lib.concatMapStringsSep ", " toString ([ cfg.port cfg.parakeetPort cfg.signalPort cfg.llmPort ] ++ lib.optional cfg.tts.enable cfg.tts.port ++ lib.optional cfg.pocket.enable cfg.pocket.port)} } accept
       '';
   };
 }

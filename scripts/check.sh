@@ -207,6 +207,14 @@ for h in "${hosts[@]}"; do
   done
 done
 
+step "Parakeet ASGI server unit tests"
+if nix build ".#packages.$system.parakeetServerTest" --no-link > "$tmp/err" 2>&1; then
+  echo "ok  parakeetServerTest"
+else
+  cat "$tmp/err" | tail -30
+  fail "parakeetServerTest"
+fi
+
 step "Installer ISO and tests evaluate"
 drv "packages.$system.installerIso"
 drv "packages.$system.installerSystems"
