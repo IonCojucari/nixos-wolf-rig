@@ -35,6 +35,9 @@
 
 # [rig.mediaStorage]
 # allowedClients = [ "192.168.1.50/32" ]
+# [rig.mediaStorage.jellyfinProxy]
+# enable = true
+# upstream = "http://192.168.1.50:8096"
 
 # [rig.quirks]
 # maskGpes = [ "0x69" ]

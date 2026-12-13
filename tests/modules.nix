@@ -253,9 +253,30 @@ lib.mapAttrs mkTest {
   };
 
   mediaStorage = {
-    node = {
+    node = { pkgs, ... }: {
       rig.modules.mediaStorage = true;
-      rig.mediaStorage.allowedClients = [ "127.0.0.1/32" "192.168.0.0/16" ];
+      rig.modules.tcpBbr = true;
+      rig.mediaStorage = {
+        allowedClients = [ "127.0.0.1/32" "192.168.0.0/16" ];
+        jellyfinProxy = {
+          enable = true;
+          upstream = "http://127.0.0.1:18096";
+          allowedClients = [ "127.0.0.1/32" "192.168.0.0/16" ];
+        };
+      };
+      systemd.services.mock-jellyfin = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = pkgs.writeScript "mock-jellyfin" ''
+          #!${pkgs.python3}/bin/python3
+          import http.server
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(("xff=" + str(self.headers.get("X-Forwarded-For"))).encode())
+          http.server.HTTPServer(("127.0.0.1", 18096), H).serve_forever()
+        '';
+      };
     };
     script = c: ''
       with subtest("nfs-server starts and creates media subdirectories"):
@@ -278,9 +299,18 @@ lib.mapAttrs mkTest {
           assert ino_dl == ino_mv, f"hardlink inode mismatch: {ino_dl} != {ino_mv}"
           machine.succeed("umount /mnt/nfs-test")
 
-      with subtest("nftables opens TCP 2049 only for allowedClients"):
+      with subtest("Jellyfin Nginx proxy forwards requests with X-Forwarded-For and BBR"):
+          machine.wait_for_unit("mock-jellyfin.service")
+          machine.wait_for_unit("nginx.service")
+          machine.wait_for_open_port(8096)
+          body = machine.succeed("curl -fsS http://127.0.0.1:8096/health")
+          assert "xff=127.0.0.1" in body, body
+          machine.succeed("test \"$(sysctl -n net.ipv4.tcp_congestion_control)\" = bbr")
+          machine.succeed("test \"$(sysctl -n net.core.wmem_max)\" -ge 16777216")
+
+      with subtest("nftables opens TCP 2049 and 8096 for allowedClients"):
           rules = machine.succeed("nft list ruleset")
-          assert "2049" in rules and "192.168.0.0/16" in rules, rules
+          assert "2049" in rules and "8096" in rules and "192.168.0.0/16" in rules, rules
     '';
   };
 }
