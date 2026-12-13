@@ -9,7 +9,8 @@
 #   RIG_SYSTEM_DISK=/dev/nvme0n1  RIG_DATA_DISK=/dev/nvme1n1|none
 #   RIG_HOSTNAME=wolf-node  RIG_ADMIN_PASSWORD=...
 #   RIG_SSH_KEY="ssh-ed25519 ..."  RIG_WALLET=4...  (empty string = skip)
-#   RIG_YES=1  (skip the ERASE confirmation)
+#   RIG_BESZEL_URL=http://...  RIG_BESZEL_KEY="ssh-ed25519 ..."  RIG_BESZEL_TOKEN=...
+#   RIG_YES=1  (non-interactive: skip optional prompts and the ERASE confirmation)
 #
 # Placeholders filled in by installer/iso.nix:
 #   the systems line    the prebuilt systems, as systems[<role><disks>]=<path>
@@ -198,15 +199,15 @@ fi
 beszel_url=${RIG_BESZEL_URL-}
 beszel_key=${RIG_BESZEL_KEY-}
 beszel_token=${RIG_BESZEL_TOKEN-}
-if [ -z "${RIG_BESZEL_URL+x}" ]; then
+if [ -z "${RIG_BESZEL_URL+x}" ] && [ "${RIG_YES:-}" != 1 ] && [ -t 0 ]; then
   echo
   read -rp "Beszel Hub URL (e.g. http://192.168.1.50:8090, Enter to skip): " beszel_url
 fi
 if [ -n "$beszel_url" ]; then
-  if [ -z "${RIG_BESZEL_KEY+x}" ]; then
+  if [ -z "${RIG_BESZEL_KEY+x}" ] && [ "${RIG_YES:-}" != 1 ] && [ -t 0 ]; then
     read -rp "Beszel Hub SSH public key: " beszel_key
   fi
-  if [ -z "${RIG_BESZEL_TOKEN+x}" ]; then
+  if [ -z "${RIG_BESZEL_TOKEN+x}" ] && [ "${RIG_YES:-}" != 1 ] && [ -t 0 ]; then
     read -rsp "Beszel Universal Token (empty to skip): " beszel_token; echo
   fi
 fi
