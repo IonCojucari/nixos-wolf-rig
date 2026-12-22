@@ -182,8 +182,6 @@
 
   environment.systemPackages = with pkgs; [
     htop
-    # rocmSupport: without librocm_smi64 btop has no way to read an AMD GPU.
-    (btop.override { rocmSupport = true; })
     tmux
     git
     # GitHub CLI: gh auth login, then gh run watch / gh pr ... for the CI.
