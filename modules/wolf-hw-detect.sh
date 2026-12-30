@@ -46,7 +46,17 @@ gpus=$(
     node="/dev/dri/by-path/pci-$pci-render"
     [ -e "$node" ] || node="/dev/dri/$(basename "$r")"
     case "$vendor" in
-      0x1002) score=$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 1) ;;
+      0x1002)
+        vram=$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)
+        dev_id=$(cat "$dev/device" 2>/dev/null || echo 0x0)
+        if [ "$vram" -gt 0 ]; then
+          # Round VRAM to nearest GiB so equal-sized cards (e.g. 16 GiB RX 6800 vs
+          # RX 9070) tie and are broken by PCI device ID (newer gen usually higher).
+          vram_gib=$(( (vram + 536870912) / 1073741824 ))
+          score=$(( vram_gib * 1073741824 + dev_id ))
+        else
+          score=1
+        fi ;;
       0x10de) score=0
               log "WARNING: NVIDIA GPU $pci is unsupported here (no NVIDIA driver); used only if nothing else is present" ;;
       0x8086) score=1 ;;

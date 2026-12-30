@@ -110,6 +110,13 @@
     # gaming guard can hand the box back to mining (after its own 60 s grace).
     idleStopMinutes = 5;
 
+    # Hand out discrete AMD GPUs in rank order (most powerful first), one per
+    # Wolf profile, wrapping back to the first GPU when all cards are in use.
+    gpuPerProfile = {
+      enable = true;
+      gpus = "auto";
+    };
+
     # One Steam library for every Wolf profile: install a game once, every
     # user's Steam sees it. On /data, next to the profile data, so moving an
     # existing install in is a rename.
